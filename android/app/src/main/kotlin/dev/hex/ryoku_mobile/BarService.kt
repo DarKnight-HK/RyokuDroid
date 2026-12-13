@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -210,10 +211,12 @@ class BarService : AccessibilityService() {
             windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
                 ?.root?.let { r -> r.packageName?.toString().also { r.recycle() } }
         } catch (_: Exception) { null } ?: return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) retint()
         if (pkg == fg) return
         fg = pkg
         loadPalette() // wallpaper may have changed the colours
         update()
+        retint()
     }
 
     private val rect = android.graphics.Rect()
@@ -243,6 +246,45 @@ class BarService : AccessibilityService() {
         val b = bar ?: return
         val show = ccOpen || (!fullscreen && fg != packageName)
         b.visibility = if (show) View.VISIBLE else View.INVISIBLE
+    }
+
+    /** Take on the front app's own top colour, like the stock bar does: one
+     *  screenshot per app/activity switch, sampled just under our bar. */
+    private fun retint() {
+        main.removeCallbacks(sample)
+        main.postDelayed(sample, 380) // after the app's enter animation
+    }
+
+    private val sample = Runnable {
+        val b = bar ?: return@Runnable
+        if (ccOpen || fullscreen || fg == packageName || android.os.Build.VERSION.SDK_INT < 30) return@Runnable
+        try {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                    r.hardwareBuffer.close()
+                    val sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                    hw?.recycle()
+                    if (sw == null) return
+                    val y = (b.height + 3).coerceAtMost(sw.height - 1)
+                    var rs = 0; var gs = 0; var bs = 0; var n = 0
+                    var x = sw.width / 10
+                    while (x < sw.width * 9 / 10) {
+                        val c = sw.getPixel(x, y)
+                        rs += Color.red(c); gs += Color.green(c); bs += Color.blue(c); n++
+                        x += sw.width / 24
+                    }
+                    sw.recycle()
+                    val col = Color.rgb(rs / n, gs / n, bs / n)
+                    val light = (0.299 * rs / n + 0.587 * gs / n + 0.114 * bs / n) > 150
+                    b.bg = col
+                    b.fgc = if (light) 0xFF1A1A1A.toInt() else 0xFFF2F2F2.toInt()
+                    b.muted = if (light) 0xFF5A5A5A.toInt() else 0xFFB0B0B0.toInt()
+                    b.invalidate()
+                }
+                override fun onFailure(code: Int) {}
+            })
+        } catch (_: Exception) {}
     }
 
     fun loadPalette() {
@@ -318,6 +360,24 @@ class BarService : AccessibilityService() {
             if (r != null) r.right + 12 * d else width / 2f + 40 * d
         }
 
+        /** Content width of the right capsule, mirroring onDraw's layout. */
+        private fun capsuleWidth(): Float {
+            var w = 0f
+            if (showNet) {
+                p.typeface = bold
+                for (tag in ims) { p.textSize = 7.5f * ts * d; w += p.measureText(tag) + 12 * d }
+                for (sim in sims) {
+                    if (sim.data && !wifi && sim.type.isNotEmpty()) { p.textSize = 8.5f * ts * d; w += p.measureText(sim.type) + 3 * d }
+                    w += 16 * d + 5 * d
+                }
+                if (wifi) w += 12 * d
+                w += 17 * d
+            }
+            w += 17.3f * d
+            if (showPct) { p.textSize = 10f * ts * d; w += 4 * d + p.measureText("$level") }
+            return w
+        }
+
         override fun onDraw(cv: Canvas) {
             cv.drawColor(bg)
             val base = h * 0.66f
@@ -339,79 +399,90 @@ class BarService : AccessibilityService() {
             cv.drawText(day.format(now).uppercase(Locale.US), x, base, p)
             x += p.measureText(day.format(now)) + 10 * d
             }
-            if (showNet) {
-            // VoLTE / VoWiFi ride on the left: the right side is full of bars
-            val holeLeft = width - holeEdge
-            for (tag in ims.sorted()) {
-                p.typeface = bold; p.textSize = 8.5f * d; p.color = muted
-                val tw3 = p.measureText(tag)
-                if (x + tw3 + 6 * d > holeLeft) break
-                r.set(x, base - 10 * d, x + tw3 + 6 * d, base + 1 * d)
-                p.style = Paint.Style.STROKE; p.strokeWidth = 1f * d
-                cv.drawRoundRect(r, 2 * d, 2 * d, p)
-                p.style = Paint.Style.FILL
-                cv.drawText(tag, x + 3 * d, base - 1.5f * d, p)
-                x += tw3 + 12 * d
-            }
-            }
 
-            // battery: outline glyph + level fill + percentage
-            p.typeface = bold
-            p.textSize = 11f * ts * d
-            val pct = if (showPct) "$level" else ""
-            val tw = p.measureText(pct)
+            // right capsule, drawn exactly like the home bar's: pill, ims tags, sim
+            // bars, wifi, divider, battery. Too wide for the space beside the
+            // camera hole? shrink it, never clip (the home bar's FittedBox).
+            val pad = 10 * d
+            val items = capsuleWidth()
+            val avail = width - 18 * d - holeEdge
+            val k = if (items + 2 * pad > avail) avail / (items + 2 * pad) else 1f
             val right = width - 18 * d
-            p.color = fgc
-            cv.drawText(pct, right - tw, base, p)
-            val bw = 19 * d; val bh = 9.5f * d
-            val bx = right - tw - 5 * d - bw; val by = base - bh + 0.5f * d
-            p.style = Paint.Style.STROKE
-            p.strokeWidth = 1.3f * d
-            p.color = if (level <= 15 && !charging) 0xFFFFB4AB.toInt() else fgc
-            r.set(bx, by, bx + bw, by + bh)
-            cv.drawRoundRect(r, 3 * d, 3 * d, p)
+            val cy = h * 0.5f
+            cv.save()
+            cv.scale(k, k, right, cy)
+            val pillL = right - items - 2 * pad
+            val ph = 22 * d
+            r.set(pillL, cy - ph / 2, right, cy + ph / 2)
             p.style = Paint.Style.FILL
-            cv.drawRect(bx + bw + 1 * d, by + bh * 0.3f, bx + bw + 3 * d, by + bh * 0.7f, p)
-            p.color = if (charging) accent else fgc
-            r.set(bx + 2.5f * d, by + 2.5f * d, bx + 2.5f * d + (bw - 5 * d) * level / 100f, by + bh - 2.5f * d)
-            cv.drawRect(r, p)
-
-            // network cluster, right to left: wifi, then each SIM's bars with its type
-            if (!showNet) return
-            var nx = bx - 14 * d
+            p.color = (bg and 0x00FFFFFF) or 0x73000000
+            cv.drawRoundRect(r, ph / 2, ph / 2, p)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d
+            p.color = (fgc and 0x00FFFFFF) or 0x1A000000
+            cv.drawRoundRect(r, ph / 2, ph / 2, p)
             p.style = Paint.Style.FILL
-            if (wifi && nx - 16 * d > holeEdge) {
-                p.color = fgc
-                val cx = nx - 7 * d; val cy = base - 1 * d
-                p.style = Paint.Style.STROKE; p.strokeWidth = 1.6f * d
-                for (k in 1..3) {
-                    val rr = k * 3.4f * d
-                    r.set(cx - rr, cy - rr, cx + rr, cy + rr)
-                    cv.drawArc(r, 225f, 90f, false, p)
+            x = pillL + pad
+            val by = cy + 4 * d // baseline of the bars
+            if (showNet) {
+                for (tag in ims.sorted()) {
+                    p.typeface = bold; p.textSize = 7.5f * ts * d; p.color = muted
+                    val tw = p.measureText(tag)
+                    r.set(x, cy - 6 * d, x + tw + 6 * d, cy + 6 * d)
+                    p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d
+                    p.color = (muted and 0x00FFFFFF) or 0xB3000000.toInt()
+                    cv.drawRoundRect(r, 2 * d, 2 * d, p)
+                    p.style = Paint.Style.FILL; p.color = muted
+                    cv.drawText(tag, x + 3 * d, cy + 2.7f * d, p)
+                    x += tw + 6 * d + 6 * d
                 }
-                p.style = Paint.Style.FILL
-                cv.drawCircle(cx, cy - 0.5f * d, 1.4f * d, p)
-                nx -= 22 * d
+                for (sim in sims) {
+                    if (sim.data && !wifi && sim.type.isNotEmpty()) {
+                        p.typeface = bold; p.textSize = 8.5f * ts * d; p.color = fgc
+                        cv.drawText(sim.type, x, by - 4 * d, p)
+                        x += p.measureText(sim.type) + 3 * d
+                    }
+                    for (i in 0 until 4) {
+                        p.color = if (i < sim.level) fgc else (muted and 0x00FFFFFF) or 0x4D000000
+                        cv.drawRect(x, by - (4 + i * 2) * d, x + 2.5f * d, by, p)
+                        x += 4 * d
+                    }
+                    x += 5 * d
+                }
+                if (wifi) {
+                    p.color = fgc
+                    val wx = x + 6 * d; val wy = by
+                    p.style = Paint.Style.STROKE; p.strokeWidth = 1.4f * d
+                    for (n in 1..3) {
+                        val rr = n * 3f * d
+                        r.set(wx - rr, wy - rr, wx + rr, wy + rr)
+                        cv.drawArc(r, 225f, 90f, false, p)
+                    }
+                    p.style = Paint.Style.FILL
+                    cv.drawCircle(wx, wy - 0.5f * d, 1.2f * d, p)
+                    x += 12 * d
+                }
+                p.color = (fgc and 0x00FFFFFF) or 0x33000000
+                cv.drawRect(x + 8 * d, cy - 5 * d, x + 9 * d, cy + 5 * d, p)
+                x += 17 * d
             }
-            for (s in sims.reversed()) {
-                if (nx - 20 * d < holeEdge) break
-                val bw2 = 3 * d; val gap = 1.6f * d
-                for (k in 3 downTo 0) {
-                    val hh = (k + 1) * 2.6f * d
-                    val x0 = nx - (4 - k) * (bw2 + gap)
-                    p.color = if (k < s.level) fgc else (muted and 0x00FFFFFF) or 0x55000000
-                    cv.drawRect(x0, base - hh, x0 + bw2, base, p)
-                }
-                nx -= 4 * (bw2 + gap) + 4 * d
-                if (s.data && s.type.isNotEmpty() && !wifi) {
-                    p.typeface = bold; p.textSize = 9.5f * d; p.color = fgc
-                    val tw2 = p.measureText(s.type)
-                    if (nx - tw2 < holeEdge) break
-                    cv.drawText(s.type, nx - tw2, base - 4 * d, p)
-                    nx -= tw2 + 3 * d
-                }
-                nx -= 6 * d
+            // battery glyph: 20x10 outlined body, fill to level, 1.5x4 nub
+            val warn = level <= 15 && !charging
+            val bc = if (warn) 0xFFFFB4AB.toInt() else fgc
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d
+            p.color = (bc and 0x00FFFFFF) or 0xB3000000.toInt()
+            r.set(x, cy - 4 * d, x + 16 * d, cy + 4 * d)
+            cv.drawRoundRect(r, 2 * d, 2 * d, p)
+            p.style = Paint.Style.FILL
+            cv.drawRect(x + 16 * d, cy - 1.5f * d, x + 17.3f * d, cy + 1.5f * d, p)
+            p.color = if (charging) accent else bc
+            r.set(x + 1.8f * d, cy - 2.2f * d, x + 1.8f * d + 12.4f * d * (level.coerceIn(5, 100) / 100f), cy + 3 * d)
+            cv.drawRoundRect(r, 1 * d, 1 * d, p)
+            x += 17.3f * d
+            if (showPct) {
+                p.typeface = bold; p.textSize = 10f * ts * d; p.color = fgc
+                cv.drawText("$level", x + 4 * d, cy + 3.4f * d, p)
             }
+            cv.restore()
         }
 
         @SuppressLint("ClickableViewAccessibility")

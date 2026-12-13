@@ -111,6 +111,8 @@ open class MainActivity : FlutterActivity() {
                         "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
                         "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
                         "hotspot" -> "android.settings.TETHER_SETTINGS"
+                        "cast" -> Settings.ACTION_CAST_SETTINGS
+                        "music" -> "com.google.android.googlequicksearchbox.MUSIC_SEARCH"
                         else -> Settings.ACTION_SETTINGS
                     }
                     try { startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {
@@ -126,6 +128,20 @@ open class MainActivity : FlutterActivity() {
                 "fitWall" -> Natives.io.execute {
                     val out = fitWall(call.argument<String>("path")!!)
                     runOnUiThread { result.success(out) }
+                }
+                // the system wallpaper shows behind recents and app transitions:
+                // keep it the same picture so nothing breaks the illusion
+                "sysWall" -> {
+                    val path = call.argument<String>("path")!!
+                    Natives.io.execute {
+                        try {
+                            java.io.FileInputStream(path).use {
+                                android.app.WallpaperManager.getInstance(this).setStream(it, null, true,
+                                    android.app.WallpaperManager.FLAG_SYSTEM or android.app.WallpaperManager.FLAG_LOCK)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    result.success(true)
                 }
                 "hash" -> Natives.io.execute {
                     val spec = javax.crypto.spec.PBEKeySpec(

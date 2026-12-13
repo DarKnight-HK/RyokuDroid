@@ -32,10 +32,15 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
   }
 
   Future<void> _close() async {
+    if (a.status == AnimationStatus.reverse) return;
     await a.animateBack(0, curve: Curves.easeInCubic);
     key.currentState?.close();
     Native.ccDone();
   }
+
+  double _y0 = 0;
+  Duration _t0 = Duration.zero;
+  bool _scrolled = false;
 
   void _drag(double dy) => a.value = (a.value + dy / _h).clamp(0.0, 1.0);
 
@@ -67,7 +72,28 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
           Positioned.fill(
             child: SlideTransition(
               position: Tween(begin: const Offset(0, -1), end: Offset.zero).animate(a),
-              child: ControlCenter(key: key, onDrag: _drag, onDragEnd: _settle, onClose: _close),
+              // a quick upward swipe anywhere closes it, unless that swipe was
+              // scrolling a list; pushing a list past its end closes it too
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  if (n is ScrollUpdateNotification && n.dragDetails != null) _scrolled = true;
+                  if (n is OverscrollNotification && n.dragDetails != null && n.overscroll > 24) _close();
+                  return false;
+                },
+                child: Listener(
+                  onPointerDown: (e) {
+                    _y0 = e.position.dy;
+                    _t0 = e.timeStamp;
+                    _scrolled = false;
+                  },
+                  onPointerUp: (e) {
+                    final dy = e.position.dy - _y0;
+                    final fast = (e.timeStamp - _t0).inMilliseconds < 450;
+                    if (!_scrolled && dy < -90 && fast) _close();
+                  },
+                  child: ControlCenter(key: key, onDrag: _drag, onDragEnd: _settle, onClose: _close),
+                ),
+              ),
             ),
           ),
         ],

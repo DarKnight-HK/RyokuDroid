@@ -125,6 +125,7 @@ class Native {
 
   /// Downscale a huge wallpaper to just cover the screen; returns the path to use.
   static Future<String> fitWall(String path) async => await _ch.invokeMethod<String>('fitWall', {'path': path}) ?? path;
+  static Future<void> sysWall(String path) => _ch.invokeMethod('sysWall', {'path': path});
   static Future<String> hash(String secret, String salt) async =>
       (await _ch.invokeMethod<String>('hash', {'secret': secret, 'salt': salt}))!;
   static Future<String?> blur(String path) => _ch.invokeMethod<String>('blur', {'path': path});

@@ -1,3 +1,4 @@
+import 'settings.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -33,6 +34,8 @@ class ControlCenterState extends State<ControlCenter> {
 
   /// Called by home when the panel starts opening.
   Future<void> open() async {
+    order = await Store.ccTiles();
+    editTiles = false;
     access = await Native.notifAccess();
     final (b, can) = await Native.brightness();
     bright = b;
@@ -151,31 +154,142 @@ class ControlCenterState extends State<ControlCenter> {
 
   // ------------------------------------------------------------ toggles
 
-  Widget _toggles(Pal p) {
-    Widget t(String glyph, String label, {bool on = false, required VoidCallback tap, VoidCallback? long}) {
-      return Expanded(
-        child: GestureDetector(
-          onTap: () {
-            HapticFeedback.selectionClick();
-            tap();
-          },
-          onLongPress: long,
-          child: Container(
-            height: 64,
-            margin: const EdgeInsets.symmetric(horizontal: 3),
-            decoration: BoxDecoration(
-              color: on ? p.primary.withValues(alpha: 0.85) : p.bg.withValues(alpha: 0.55),
-              border: Border.all(color: on ? p.primary : p.muted.withValues(alpha: 0.25)),
-              borderRadius: BorderRadius.circular(R.radius),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+  /// Saved tile order; tiles left out are hidden. Null = every tile, default order.
+  List<String>? order;
+  bool editTiles = false;
+
+  List<String> shown(Map<String, Widget> all) => order == null
+      ? all.keys.toList()
+      : [
+          for (final k in order!)
+            if (all.containsKey(k)) k,
+        ];
+
+  void _saveOrder(List<String> v) {
+    setState(() => order = v);
+    Store.setCcTiles(v);
+  }
+
+  /// Long-press a tile to get here: drag to reorder, tap − to hide, tap + to add back.
+  Widget _tileEditor(Pal p, Map<String, Widget> all) {
+    final on = shown(all);
+    final off = [
+      for (final k in all.keys)
+        if (!on.contains(k)) k,
+    ];
+    return LayoutBuilder(
+      builder: (context, box) {
+        final w = (box.maxWidth - 1) / 4;
+        Widget cell(String k, Widget badge, VoidCallback tap) => SizedBox(
+          width: w,
+          child: Stack(
+            children: [
+              IgnorePointer(child: all[k]!),
+              Positioned(
+                right: 4,
+                top: 0,
+                child: GestureDetector(onTap: tap, child: badge),
+              ),
+            ],
+          ),
+        );
+        Widget badge(String g, Color c) => Container(
+          width: 20,
+          height: 20,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+          child: Text(
+            g,
+            style: R.mono(13, color: p.bg, w: FontWeight.w700),
+          ),
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              runSpacing: 6,
               children: [
-                Text(glyph, style: R.mono(18, color: on ? p.bg : p.fg)),
-                const SizedBox(height: 4),
-                Text(label.toUpperCase(), style: R.eyebrow(on ? p.bg : p.muted, 0.8)),
+                for (final k in on)
+                  DragTarget<String>(
+                    onWillAcceptWithDetails: (d) => d.data != k,
+                    onAcceptWithDetails: (d) {
+                      final v = [...on]..remove(d.data);
+                      v.insert(v.indexOf(k), d.data);
+                      _saveOrder(v);
+                    },
+                    builder: (_, cand, _) => Opacity(
+                      opacity: cand.isEmpty ? 1 : 0.5,
+                      child: LongPressDraggable<String>(
+                        data: k,
+                        delay: const Duration(milliseconds: 120),
+                        feedback: Material(
+                          type: MaterialType.transparency,
+                          child: SizedBox(width: w, child: all[k]!),
+                        ),
+                        childWhenDragging: Opacity(
+                          opacity: 0.25,
+                          child: SizedBox(width: w, child: all[k]!),
+                        ),
+                        child: cell(k, badge('−', p.urgent), () => _saveOrder([...on]..remove(k))),
+                      ),
+                    ),
+                  ),
               ],
             ),
+            if (off.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text('HIDDEN', style: R.eyebrow(p.muted, 0.8)),
+              const SizedBox(height: 6),
+              Wrap(
+                runSpacing: 6,
+                children: [
+                  for (final k in off)
+                    Opacity(opacity: 0.6, child: cell(k, badge('+', p.primary), () => _saveOrder([...on, k]))),
+                ],
+              ),
+            ],
+            const SizedBox(height: 10),
+            Center(
+              child: GestureDetector(
+                onTap: () => setState(() => editTiles = false),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 8),
+                  decoration: BoxDecoration(color: p.primary, borderRadius: BorderRadius.circular(99)),
+                  child: Text('DONE', style: R.eyebrow(p.bg, 1)),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _toggles(Pal p) {
+    final all = <String, Widget>{};
+    // every tile registers by label; the saved order picks and sorts them
+    void t(String glyph, String label, {bool on = false, required VoidCallback tap, VoidCallback? long}) {
+      all[label] = GestureDetector(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          tap();
+        },
+        onLongPress: long ?? () => setState(() => editTiles = true),
+        child: Container(
+          height: 64,
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          decoration: BoxDecoration(
+            color: on ? p.primary.withValues(alpha: 0.85) : p.bg.withValues(alpha: 0.55),
+            border: Border.all(color: on ? p.primary : p.muted.withValues(alpha: 0.25)),
+            borderRadius: BorderRadius.circular(R.radius),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Text(glyph, style: R.mono(18, color: on ? p.bg : p.fg)),
+              const SizedBox(height: 4),
+              Text(label.toUpperCase(), style: R.eyebrow(on ? p.bg : p.muted, 0.8)),
+            ],
           ),
         ),
       );
@@ -196,78 +310,101 @@ class ControlCenterState extends State<ControlCenter> {
 
     void flip(String k) => setState(() => states = {...states, k: !st(k)});
 
-    final tiles = <Widget>[
-      t('󰖩', 'wifi', tap: () => Native.panel('internet')),
-      t('󰳎', 'data', on: st('data'), tap: () => sys('tile:mobile data|data'), long: () => Native.panel('internet')),
-      t('󰂯', 'bt', tap: () => Native.panel('bluetooth')),
-      t('󰀝', 'airplane', on: st('airplane'), tap: () => sys('tile:airplane|flight')),
-      t(
-        '󰛨',
-        'torch',
-        on: torch,
-        tap: () async {
-          final ok = await Native.torch(!torch);
-          if (ok) setState(() => torch = !torch);
-        },
-      ),
-      t(
-        '󰂛',
-        'dnd',
-        on: dnd,
-        tap: () {
-          if (!access) {
-            Native.requestNotifAccess();
-            return;
-          }
-          Native.dnd(!dnd);
-          setState(() => dnd = !dnd);
-        },
-      ),
-      t(
-        '󰑵',
-        'rotate',
-        on: st('rotate'),
-        tap: () async {
-          if (await Native.rotate(!st('rotate'))) flip('rotate');
-        },
-      ),
-      t(
-        '󰖔',
-        'night',
-        on: st('night'),
-        tap: () async {
-          if (st('secure') && await Native.night(!st('night'))) {
-            flip('night');
-          } else {
-            sys('tile:night light|night|eye');
-          }
-        },
-      ),
-      t('󰀂', 'hotspot', tap: () => Native.panel('hotspot')),
-      t('󰍎', 'location', tap: () => Native.panel('location')),
-      t('󰑋', 'record', tap: () => sys('tile:screen record|record')),
-      t('󰹑', 'shot', tap: () => sys('screenshot')),
-      t('󰂏', 'saver', on: st('saver'), tap: () => sys('tile:battery saver|power saving|saver')),
-      t('󰔎', 'dark', on: st('dark'), tap: () => sys('tile:dark')),
-      t('󰕾', 'sound', tap: () => Native.panel('volume')),
-      t(
-        '󰂚',
-        'system',
-        tap: () {
-          widget.onClose();
-          Native.shade(); // the stock shade is one tap away for anything we lack
-        },
-      ),
-    ];
+    t('󰖩', 'wifi', tap: () => Native.panel('internet'));
+    t('󰳎', 'data', on: st('data'), tap: () => sys('tile:mobile data|data'), long: () => Native.panel('internet'));
+    t('󰂯', 'bt', tap: () => Native.panel('bluetooth'));
+    t('󰀝', 'airplane', on: st('airplane'), tap: () => sys('tile:airplane|flight'));
+    t(
+      '󰛨',
+      'torch',
+      on: torch,
+      tap: () async {
+        final ok = await Native.torch(!torch);
+        if (ok) setState(() => torch = !torch);
+      },
+    );
+    t(
+      '󰂛',
+      'dnd',
+      on: dnd,
+      tap: () {
+        if (!access) {
+          Native.requestNotifAccess();
+          return;
+        }
+        Native.dnd(!dnd);
+        setState(() => dnd = !dnd);
+      },
+    );
+    t(
+      '󰑵',
+      'rotate',
+      on: st('rotate'),
+      tap: () async {
+        if (await Native.rotate(!st('rotate'))) flip('rotate');
+      },
+    );
+    t(
+      '󰖔',
+      'night',
+      on: st('night'),
+      tap: () async {
+        if (st('secure') && await Native.night(!st('night'))) {
+          flip('night');
+        } else {
+          sys('tile:night light|night|eye');
+        }
+      },
+    );
+    t('󰀂', 'hotspot', tap: () => Native.panel('hotspot'));
+    t('󰍎', 'location', tap: () => Native.panel('location'));
+    t('󰑋', 'record', tap: () => sys('tile:screen record|record'));
+    t('󰹑', 'shot', tap: () => sys('screenshot'));
+    t('󰂏', 'saver', on: st('saver'), tap: () => sys('tile:battery saver|power saving|saver'));
+    t('󰔎', 'dark', on: st('dark'), tap: () => sys('tile:dark'));
+    t('󰕾', 'sound', tap: () => Native.panel('volume'));
+    t(
+      '󰂚',
+      'system',
+      tap: () {
+        widget.onClose();
+        Native.shade(); // the stock shade is one tap away for anything we lack
+      },
+    );
+    t('󰐾', 'cast', tap: () => sys('tile:cast|screen cast|smart view|screen mirror'), long: () => Native.panel('cast'));
+    t(
+      '󰝚',
+      'song',
+      tap: () {
+        widget.onClose();
+        Native.panel('music');
+      },
+    );
+    t(
+      '󰒓',
+      'settings',
+      tap: () {
+        widget.onClose();
+        Native.panel('settings');
+      },
+    );
 
     return Column(
       children: [
         _network(p),
         const SizedBox(height: 8),
-        for (var r = 0; r < tiles.length; r += 4) ...[
-          if (r > 0) const SizedBox(height: 6),
-          Row(children: tiles.sublist(r, r + 4)),
-        ],
+        if (editTiles)
+          _tileEditor(p, all)
+        else
+          for (var r = 0; r < shown(all).length; r += 4) ...[
+            if (r > 0) const SizedBox(height: 6),
+            Row(
+              children: [
+                for (var k = r; k < r + 4; k++)
+                  Expanded(child: k < shown(all).length ? all[shown(all)[k]]! : const SizedBox()),
+              ],
+            ),
+          ],
       ],
     );
   }

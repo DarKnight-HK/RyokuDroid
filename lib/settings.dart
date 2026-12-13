@@ -306,6 +306,7 @@ class Store {
   static Future<String?> applyWall(String path) async {
     PaintingBinding.instance.imageCache.clear();
     path = await Native.fitWall(path);
+    Native.sysWall(path);
     await setWall(cfg.value.copy(wall: path, subject: null, subjectRows: const [], wallX: 0, wallY: 0, wallZoom: 1));
     try {
       final (subject, rows) = await Native.cutDepth(path);
@@ -382,6 +383,12 @@ class Store {
 
   static Future<void> setHidden(List<String> v) async =>
       (_p ??= await SharedPreferences.getInstance()).setStringList('hidden', v);
+
+  static Future<List<String>?> ccTiles() async =>
+      (_p ??= await SharedPreferences.getInstance()).getStringList('ccTiles');
+
+  static Future<void> setCcTiles(List<String> v) async =>
+      (_p ??= await SharedPreferences.getInstance()).setStringList('ccTiles', v);
 
   static Future<void> setPins(List<String> v) async =>
       (_p ??= await SharedPreferences.getInstance()).setStringList('pinned', v);
