@@ -313,6 +313,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
           : null,
       onScaleEnd: widget.editing && sel != null ? (_) => _endGesture(sel!) : null,
       onTap: widget.editing ? () => setState(() => sel = null) : null,
+      // same setting as home: double tap puts the screen back to sleep
+      onDoubleTap: !widget.editing && cfg.tapLock ? () => Native.sys('lock') : null,
       onVerticalDragUpdate: widget.editing
           ? null
           : (d) => drag.value = (drag.value - d.delta.dy / (size.height * 0.5)).clamp(0, 1),
