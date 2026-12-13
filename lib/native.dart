@@ -141,6 +141,7 @@ class Native {
 
   /// Accessibility-only actions: screenshot, power, lock, tile:<labels>.
   static Future<bool> sys(String a) async => await _ch.invokeMethod<bool>('sys', {'a': a}) ?? false;
+  static Future<int?> nextAlarm() => _ch.invokeMethod<int>('nextAlarm');
   static Future<Map<String, bool>> states() async => (await _ch.invokeMapMethod<String, bool>('states')) ?? const {};
   static Future<bool> rotate(bool on) async => await _ch.invokeMethod<bool>('rotate', {'on': on}) ?? false;
   static Future<bool> night(bool on) async => await _ch.invokeMethod<bool>('night', {'on': on}) ?? false;

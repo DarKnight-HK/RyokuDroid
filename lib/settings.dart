@@ -20,7 +20,7 @@ enum ClockTint { auto, light, accent, gold }
 enum DateFmt { none, short, long, numeric, kanji }
 
 /// Lock screen widgets, drawn top-to-bottom in the user's order.
-const lockWidgetIds = ['seal', 'clock', 'date', 'battery', 'text', 'hint'];
+const lockWidgetIds = ['seal', 'clock', 'date', 'battery', 'text', 'alarm', 'calendar', 'progress', 'hint'];
 
 /// Every knob in one immutable object, persisted as one JSON string so the
 /// home engine and the lock engine always read the same thing.
@@ -43,6 +43,7 @@ class Cfg {
     this.lock = false,
     this.lockWidgets = const ['seal', 'clock', 'date', 'battery', 'hint'],
     this.lockText = 'さらば、全ての',
+    this.lockStyle = const {},
     this.lockClockStyle = ClockStyle.inline,
     this.lockDepth = true,
     this.dockLabels = false,
@@ -56,6 +57,7 @@ class Cfg {
     this.barNet = true,
     this.barPct = true,
     this.barSolid = false,
+    this.tapLock = true,
     this.wallX = 0,
     this.wallY = 0,
     this.wallZoom = 1,
@@ -79,6 +81,20 @@ class Cfg {
   final bool lock;
   final List<String> lockWidgets;
   final String lockText;
+
+  /// Per lock widget look: {id: {s: size, card: bool, tint: auto|accent|light|gold}}.
+  final Map<String, dynamic> lockStyle;
+
+  double wScale(String id) => ((lockStyle[id] as Map?)?['s'] as num?)?.toDouble() ?? 1;
+  bool wCard(String id) => (lockStyle[id] as Map?)?['card'] as bool? ?? true;
+  String wTint(String id) => (lockStyle[id] as Map?)?['tint'] as String? ?? 'auto';
+
+  Cfg withStyle(String id, String k, Object v) => copy(
+    lockStyle: {
+      ...lockStyle,
+      id: {...?(lockStyle[id] as Map?)?.cast<String, dynamic>(), k: v},
+    },
+  );
   final ClockStyle lockClockStyle;
   final bool lockDepth;
   final bool dockLabels;
@@ -89,6 +105,7 @@ class Cfg {
   final bool widgetDepth; // lock widgets also sit behind the subject
   final double textScale; // whole-app text size
   final bool barDay, barNet, barPct; // status bar: weekday, network cluster, battery number
+  final bool tapLock; // double tap empty home space to lock
   final bool barSolid; // home status bar on a solid strip instead of a fade
   final double wallX, wallY; // crop focus, -1..1 like Alignment
   final double wallZoom; // crop zoom, 1 = just covers
@@ -123,6 +140,7 @@ class Cfg {
     bool? lock,
     List<String>? lockWidgets,
     String? lockText,
+    Map<String, dynamic>? lockStyle,
     ClockStyle? lockClockStyle,
     bool? lockDepth,
     bool? dockLabels,
@@ -136,6 +154,7 @@ class Cfg {
     bool? barNet,
     bool? barPct,
     bool? barSolid,
+    bool? tapLock,
     double? wallX,
     double? wallY,
     double? wallZoom,
@@ -152,6 +171,7 @@ class Cfg {
     barNet: barNet ?? this.barNet,
     barPct: barPct ?? this.barPct,
     barSolid: barSolid ?? this.barSolid,
+    tapLock: tapLock ?? this.tapLock,
     clockTint: clockTint ?? this.clockTint,
     clockGlow: clockGlow ?? this.clockGlow,
     widgetDepth: widgetDepth ?? this.widgetDepth,
@@ -171,6 +191,7 @@ class Cfg {
     lock: lock ?? this.lock,
     lockWidgets: lockWidgets ?? this.lockWidgets,
     lockText: lockText ?? this.lockText,
+    lockStyle: lockStyle ?? this.lockStyle,
     lockClockStyle: lockClockStyle ?? this.lockClockStyle,
     lockDepth: lockDepth ?? this.lockDepth,
     dockLabels: dockLabels ?? this.dockLabels,
@@ -195,6 +216,7 @@ class Cfg {
     'lock': lock,
     'lockWidgets': lockWidgets,
     'lockText': lockText,
+    'lockStyle': lockStyle,
     'lockClockStyle': lockClockStyle.name,
     'lockDepth': lockDepth,
     'dockLabels': dockLabels,
@@ -208,6 +230,7 @@ class Cfg {
     'barNet': barNet,
     'barPct': barPct,
     'barSolid': barSolid,
+    'tapLock': tapLock,
     'wallX': wallX,
     'wallY': wallY,
     'wallZoom': wallZoom,
@@ -235,6 +258,7 @@ class Cfg {
       lock: pick('lock', d.lock),
       lockWidgets: (m['lockWidgets'] as List?)?.cast<String>() ?? d.lockWidgets,
       lockText: pick('lockText', d.lockText),
+      lockStyle: (m['lockStyle'] as Map?)?.cast<String, dynamic>() ?? d.lockStyle,
       lockClockStyle: ClockStyle.values.asNameMap()[m['lockClockStyle']] ?? d.lockClockStyle,
       lockDepth: pick('lockDepth', d.lockDepth),
       dockLabels: pick('dockLabels', d.dockLabels),
@@ -248,6 +272,7 @@ class Cfg {
       barNet: pick('barNet', d.barNet),
       barPct: pick('barPct', d.barPct),
       barSolid: pick('barSolid', d.barSolid),
+      tapLock: pick('tapLock', d.tapLock),
       wallX: (m['wallX'] as num?)?.toDouble() ?? 0,
       wallY: (m['wallY'] as num?)?.toDouble() ?? 0,
       wallZoom: (m['wallZoom'] as num?)?.toDouble() ?? 1,
@@ -260,18 +285,19 @@ class Cfg {
 const _keep = Object();
 
 /// Rough clock height in logical px, used for occlusion checks and layout.
-double clockHeight(ClockStyle s, double scale) =>
+double clockHeight(ClockStyle s, double scale, {DateFmt date = DateFmt.none}) =>
     scale *
-    switch (s) {
-      ClockStyle.stacked => 252.0,
-      ClockStyle.inline => 90.0,
-      ClockStyle.minimal => 84.0,
-      ClockStyle.bubble => 280.0,
-      ClockStyle.outline => 120.0,
-      ClockStyle.analog => 210.0,
-      ClockStyle.words => 200.0,
-      ClockStyle.kanji => 230.0,
-    };
+    ((date == DateFmt.none || s == ClockStyle.minimal ? 0.0 : 40.0) +
+        switch (s) {
+          ClockStyle.stacked => 252.0,
+          ClockStyle.inline => 90.0,
+          ClockStyle.minimal => 84.0,
+          ClockStyle.bubble => 270.0,
+          ClockStyle.outline => 120.0,
+          ClockStyle.analog => 210.0,
+          ClockStyle.words => 200.0,
+          ClockStyle.kanji => 230.0,
+        });
 
 class Store {
   static final cfg = ValueNotifier<Cfg>(const Cfg());
@@ -301,16 +327,25 @@ class Store {
     await set(c.copy(blur: blur), recolor: true);
   }
 
-  /// Full wallpaper pipeline: palette + blurred backdrop now, then the depth
-  /// cutout (slower, may need the ML model download) as a second step.
+  static int _gen = 0; // newest apply wins; older ones stop at their next step
+
+  /// Full wallpaper pipeline. The picture shows at once; palette and blurred
+  /// backdrop are worked out together and land next; the depth cutout (slower,
+  /// may need the ML model download) last.
   static Future<String?> applyWall(String path) async {
+    final gen = ++_gen;
     PaintingBinding.instance.imageCache.clear();
     path = await Native.fitWall(path);
+    if (gen != _gen) return null;
     Native.sysWall(path);
-    await setWall(cfg.value.copy(wall: path, subject: null, subjectRows: const [], wallX: 0, wallY: 0, wallZoom: 1));
+    final base = cfg.value.copy(wall: path, subject: null, subjectRows: const [], wallX: 0, wallY: 0, wallZoom: 1);
+    cfg.value = base;
+    final (pal, blur) = await (resolvePal(base), Native.blur(path)).wait;
+    if (gen != _gen) return null;
+    await set(cfg.value.copy(pal: pal, blur: blur));
     try {
       final (subject, rows) = await Native.cutDepth(path);
-      if (cfg.value.wall != path) return null; // user picked another meanwhile
+      if (gen != _gen) return null;
       PaintingBinding.instance.imageCache.clear();
       await set(cfg.value.copy(subject: subject, subjectRows: rows, depth: true));
       return null;

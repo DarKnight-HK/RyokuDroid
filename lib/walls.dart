@@ -242,12 +242,17 @@ class _WallhavenState extends State<_Wallhaven> with AutomaticKeepAliveClientMix
     await _more();
   }
 
+  static const _clean =
+      '-ecchi -lingerie -bikini -swimwear -underwear -panties -nude -cleavage -sexy -stockings -feet -thighs -ass -breasts';
+
   Future<void> _more() async {
     if (loading || end) return;
     setState(() => loading = true);
     try {
       final uri = Uri.https('wallhaven.cc', '/api/v1/search', {
-        'q': q,
+        // SFW only; wallhaven's SFW still lets suggestive art through, so the
+        // usual suspects are excluded by tag as well
+        'q': '$q $_clean'.trim(),
         'categories': '110',
         'purity': '100',
         'ratios': 'portrait',
@@ -262,7 +267,7 @@ class _WallhavenState extends State<_Wallhaven> with AutomaticKeepAliveClientMix
       if (res.statusCode != 200) throw 'http ${res.statusCode}';
       final data = (jsonDecode(body)['data'] as List).cast<Map>();
       if (data.isEmpty) end = true;
-      hits.addAll([for (final d in data) _Hit(d['id'], d['thumbs']['small'], d['path'], d['resolution'])]);
+      hits.addAll([for (final d in data) if (d['purity'] == 'sfw') _Hit(d['id'], d['thumbs']['small'], d['path'], d['resolution'])]);
       page++;
     } catch (e) {
       error = '$e';

@@ -17,6 +17,7 @@ import java.util.concurrent.Executors
 /** Calls shared by the home and lock engines. */
 object Natives {
     val io = Executors.newSingleThreadExecutor()
+    val slow = Executors.newSingleThreadExecutor()
     private var appCache: List<Map<String, Any>>? = null
     @Volatile var appsVersion = 1  // bumps on install/remove/update
 
@@ -91,6 +92,10 @@ object Natives {
                 val bar = BarService.instance
                 bar?.action(call.argument<String>("a")!!)
                 result.success(bar != null)
+            }
+            "nextAlarm" -> {
+                val am = a.getSystemService(android.app.AlarmManager::class.java)
+                result.success(am.nextAlarmClock?.triggerTime)
             }
             "states" -> {
                 val cr = a.contentResolver

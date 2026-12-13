@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' show DisplayFeatureType;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
@@ -287,12 +288,16 @@ class BigClock extends StatelessWidget {
             // tucks up into the hours and throws a soft shadow onto them
             final fill = Color.lerp(main, accent, 0.25)!;
             final sz = 170 * scale;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _Bubbles(hh, sz, fill, null),
-                Transform.translate(offset: Offset(0, -sz * 0.36), child: _Bubbles(mm, sz, fill, p.bg)),
-              ],
+            return SizedBox(
+              height: sz * 1.56,
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.topCenter,
+                children: [
+                  _Bubbles(hh, sz, fill, p.bg),
+                  Positioned(top: sz * 0.7, child: _Bubbles(mm, sz, fill, p.bg)),
+                ],
+              ),
             );
           case ClockStyle.outline:
             final stroke = Paint()
@@ -420,13 +425,22 @@ class _Bubbles extends StatelessWidget {
       color: fill,
       shadows: shade == null
           ? null
-          : [Shadow(color: shade!.withValues(alpha: 0.45), blurRadius: size * 0.06, offset: Offset(0, -size * 0.015))],
+          : [
+              Shadow(
+                color: shade!.withValues(alpha: 0.5),
+                blurRadius: size * 0.05,
+                offset: Offset(-size * 0.012, -size * 0.012),
+              ),
+            ],
     );
     // pack by each glyph's real advance, pulled in slightly so they kiss
-    final kiss = size * 0.035;
+    final kiss = size * 0.09;
     final ws = [
       for (final d in digits.split(''))
-        (TextPainter(text: TextSpan(text: d, style: st), textDirection: TextDirection.ltr)..layout()).width,
+        (TextPainter(
+          text: TextSpan(text: d, style: st),
+          textDirection: TextDirection.ltr,
+        )..layout()).width,
     ];
     var x = 0.0;
     final xs = <double>[];
@@ -441,7 +455,11 @@ class _Bubbles extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           for (var k = 0; k < digits.length; k++)
-            Positioned(left: xs[k], top: 0, child: Text(digits[k], style: st)),
+            Positioned(
+              left: xs[k],
+              top: 0,
+              child: Text(digits[k], style: st),
+            ),
         ],
       ),
     );
@@ -752,5 +770,137 @@ class DepthScene extends StatelessWidget {
           ),
       ],
     );
+  }
+}
+
+/// Lays its child out at natural size and scales it, taking up the scaled
+/// space (Transform.scale would overlap neighbours).
+class Scaled extends SingleChildRenderObjectWidget {
+  const Scaled({super.key, required this.scale, super.child});
+  final double scale;
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderScaled(scale);
+  @override
+  void updateRenderObject(BuildContext context, _RenderScaled r) => r.scale = scale;
+}
+
+class _RenderScaled extends RenderProxyBox {
+  _RenderScaled(this._scale);
+  double _scale;
+  set scale(double v) {
+    if (v == _scale) return;
+    _scale = v;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    final c = constraints;
+    child!.layout(BoxConstraints(maxWidth: c.maxWidth / _scale, maxHeight: c.maxHeight / _scale), parentUsesSize: true);
+    size = c.constrain(child!.size * _scale);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    context.pushTransform(
+      needsCompositing,
+      offset,
+      Matrix4.diagonal3Values(_scale, _scale, 1),
+      (c, o) => c.paintChild(child!, o),
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) => result.addWithPaintTransform(
+    transform: Matrix4.diagonal3Values(_scale, _scale, 1),
+    position: position,
+    hitTest: (r, p) => child!.hitTest(r, position: p),
+  );
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) => transform.scaleByDouble(_scale, _scale, 1, 1);
+}
+
+/// This month, Monday first, today filled.
+class MonthGrid extends StatelessWidget {
+  const MonthGrid({super.key, required this.now});
+  final DateTime now;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Pal.of(context);
+    final first = DateTime(now.year, now.month, 1);
+    final days = DateTime(now.year, now.month + 1, 0).day;
+    final lead = first.weekday - 1;
+    Widget cell(String t, {bool today = false, Color? c}) => Container(
+      width: 24,
+      height: 22,
+      alignment: Alignment.center,
+      decoration: today ? BoxDecoration(color: p.primary, borderRadius: BorderRadius.circular(6)) : null,
+      child: Text(
+        t,
+        style: R.mono(11, color: today ? p.bg : (c ?? p.fg), w: today ? FontWeight.w700 : FontWeight.w400),
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(monthsEn[now.month - 1], style: R.eyebrow(p.primary, 1)),
+        const SizedBox(height: 4),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [for (final d in 'MTWTFSS'.split('')) cell(d, c: p.muted)],
+        ),
+        for (var r = 0; r * 7 < lead + days; r++)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var k = 0; k < 7; k++)
+                () {
+                  final d = r * 7 + k - lead + 1;
+                  return d < 1 || d > days ? cell('') : cell('$d', today: d == now.day);
+                }(),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+/// How much of today and of this year is gone, as two thin bars.
+class DayProgress extends StatelessWidget {
+  const DayProgress({super.key, required this.now});
+  final DateTime now;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Pal.of(context);
+    final day = (now.hour * 60 + now.minute) / 1440;
+    final y0 = DateTime(now.year), y1 = DateTime(now.year + 1);
+    final year = now.difference(y0).inMinutes / y1.difference(y0).inMinutes;
+    Widget bar(String label, double v) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(width: 40, child: Text(label, style: R.eyebrow(p.muted, 0.8))),
+          Container(
+            width: 120,
+            height: 5,
+            decoration: BoxDecoration(color: p.muted.withValues(alpha: 0.25), borderRadius: BorderRadius.circular(3)),
+            alignment: Alignment.centerLeft,
+            child: FractionallySizedBox(
+              widthFactor: v,
+              child: Container(
+                decoration: BoxDecoration(color: p.primary, borderRadius: BorderRadius.circular(3)),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text('${(v * 100).round()}%', style: R.mono(11, color: p.fg)),
+        ],
+      ),
+    );
+    return Column(mainAxisSize: MainAxisSize.min, children: [bar('DAY', day), bar('YEAR', year)]);
   }
 }

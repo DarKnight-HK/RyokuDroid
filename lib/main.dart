@@ -150,6 +150,7 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindingObserver {
+  Timer? _lockTimer;
   final battery = ValueNotifier<(int, bool)>((0, false));
   final net = ValueNotifier<(String, int)>(('none', 0));
   final cell = ValueNotifier<(List<Sim>, List<String>)>((const [], const []));
@@ -654,157 +655,167 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
           valueListenable: Store.cfg,
           builder: (context, cfg, _) => VaultGestures(
             onTrigger: _openVault,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: editing ? _exitEdit : null,
-              onVerticalDragStart: editing ? null : (_) => _dragDir = sheet.value > 0 ? -1 : (cc.value > 0 ? 1 : 0),
-              onVerticalDragUpdate: editing
-                  ? null
-                  : (d) {
-                      if (_dragDir == 0 && d.delta.dy != 0) _dragDir = d.delta.dy < 0 ? -1 : 1;
-                      _dragDir < 0 ? _drag(d.delta.dy) : _ccDrag(d.delta.dy);
-                    },
-              onVerticalDragEnd: editing
-                  ? null
-                  : (d) {
-                      final v = d.primaryVelocity ?? 0;
-                      _dragDir < 0 ? _settle(v) : _ccSettle(v);
-                      _dragDir = 0;
-                    },
-              onLongPress: _enterEdit,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: ValueListenableBuilder(
-                      valueListenable: page,
-                      // workspace slide: the wall drifts a little, like hyprland's slide
-                      builder: (_, pg, child) => Transform.translate(
-                        // total drift stays inside the 6% overscan, however many workspaces
-                        offset: Offset(pages > 1 ? -(pg / (pages - 1) - 0.5) * size.width * 0.05 : 0, 0),
-                        child: child,
-                      ),
-                      child: DepthScene(
-                        cfg: cfg,
-                        veil: anyPanel,
-                        middleInFront: cfg.clockBuried(
-                          cfg.clockY,
-                          clockHeight(cfg.clockStyle, cfg.clockScale) / size.height,
+            child: Listener(
+              // a third tap means it was the vault's triple tap, not a lock
+              onPointerDown: (_) => _lockTimer?.cancel(),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: editing ? _exitEdit : null,
+                onDoubleTap: editing || !cfg.tapLock
+                    ? null
+                    : () {
+                        _lockTimer?.cancel();
+                        _lockTimer = Timer(const Duration(milliseconds: 280), () => Native.sys('lock'));
+                      },
+                onVerticalDragStart: editing ? null : (_) => _dragDir = sheet.value > 0 ? -1 : (cc.value > 0 ? 1 : 0),
+                onVerticalDragUpdate: editing
+                    ? null
+                    : (d) {
+                        if (_dragDir == 0 && d.delta.dy != 0) _dragDir = d.delta.dy < 0 ? -1 : 1;
+                        _dragDir < 0 ? _drag(d.delta.dy) : _ccDrag(d.delta.dy);
+                      },
+                onVerticalDragEnd: editing
+                    ? null
+                    : (d) {
+                        final v = d.primaryVelocity ?? 0;
+                        _dragDir < 0 ? _settle(v) : _ccSettle(v);
+                        _dragDir = 0;
+                      },
+                onLongPress: _enterEdit,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: ValueListenableBuilder(
+                        valueListenable: page,
+                        // workspace slide: the wall drifts a little, like hyprland's slide
+                        builder: (_, pg, child) => Transform.translate(
+                          // total drift stays inside the 6% overscan, however many workspaces
+                          offset: Offset(pages > 1 ? -(pg / (pages - 1) - 0.5) * size.width * 0.05 : 0, 0),
+                          child: child,
                         ),
-                        middle: Stack(
-                          children: [
-                            Positioned(
-                              top: size.height * cfg.clockY,
-                              left: 0,
-                              right: 0,
-                              child: FadeTransition(
-                                opacity: hud,
-                                child: ValueListenableBuilder(
-                                  valueListenable: page,
-                                  builder: (_, pg, child) => Opacity(opacity: (1 - pg).clamp(0.0, 1.0), child: child),
-                                  child: Shifted(
-                                    child: RepaintBoundary(
-                                      child: BigClock(style: cfg.clockStyle, scale: cfg.clockScale),
+                        child: DepthScene(
+                          cfg: cfg,
+                          veil: anyPanel,
+                          middleInFront: cfg.clockBuried(
+                            cfg.clockY,
+                            clockHeight(cfg.clockStyle, cfg.clockScale, date: cfg.dateFmt) / size.height,
+                          ),
+                          middle: Stack(
+                            children: [
+                              Positioned(
+                                top: size.height * cfg.clockY,
+                                left: 0,
+                                right: 0,
+                                child: FadeTransition(
+                                  opacity: hud,
+                                  child: ValueListenableBuilder(
+                                    valueListenable: page,
+                                    builder: (_, pg, child) => Opacity(opacity: (1 - pg).clamp(0.0, 1.0), child: child),
+                                    child: Shifted(
+                                      child: RepaintBoundary(
+                                        child: BigClock(style: cfg.clockStyle, scale: cfg.clockScale),
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    // workspaces
+                    Positioned.fill(
+                      top: safeTop(context) + 18,
+                      bottom: 200,
+                      child: AnimatedBuilder(
+                        animation: anyPanel,
+                        builder: (_, child) => Offstage(offstage: anyPanel.value > 0, child: child),
+                        child: PageView.builder(
+                          controller: pager,
+                          itemCount: pages,
+                          itemBuilder: (_, i) => i == 0 ? const SizedBox.expand() : _workspace(i, cfg.pal),
+                        ),
+                      ),
+                    ),
+                    if (editing)
+                      ClockMover(
+                        top: size.height * cfg.clockY,
+                        height: clockHeight(cfg.clockStyle, cfg.clockScale, date: cfg.dateFmt),
+                        onDone: (y) => Store.set(cfg.copy(clockY: y)),
+                        onTap: () => clockSheet(context, lock: false),
+                      ),
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: SlideTransition(
+                        position: Tween(begin: Offset.zero, end: const Offset(0, -1.2)).animate(anyPanel),
+                        child: _topBar(),
+                      ),
+                    ),
+                    Positioned(
+                      left: 14,
+                      right: 14,
+                      bottom: MediaQuery.viewPaddingOf(context).bottom + 8, // clear of the gesture zone
+                      child: SlideTransition(
+                        position: Tween(begin: Offset.zero, end: const Offset(0, 1.3)).animate(anyPanel),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [_workspaceBar(pages, cfg.pal), const SizedBox(height: 8), _dock(cfg)],
+                        ),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: AnimatedBuilder(
+                        animation: sheet,
+                        builder: (_, child) => IgnorePointer(
+                          ignoring: sheet.value < 0.5,
+                          // drawer is not built at all while closed: no grid, no icons decoded
+                          child: sheet.value == 0 ? const SizedBox.shrink() : child!,
+                        ),
+                        child: SlideTransition(
+                          position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(sheet),
+                          child: _Absorb(
+                            child: Launcher(
+                              key: launcherKey,
+                              apps: visible,
+                              frequent: _frequent(),
+                              onLaunch: (a) {
+                                _launch(a);
+                                closeSheet(instant: true);
+                              },
+                              onMenu: appMenu,
+                              onDrag: _drag,
+                              onDragEnd: _settle,
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  // workspaces
-                  Positioned.fill(
-                    top: safeTop(context) + 18,
-                    bottom: 200,
-                    child: AnimatedBuilder(
-                      animation: anyPanel,
-                      builder: (_, child) => Offstage(offstage: anyPanel.value > 0, child: child),
-                      child: PageView.builder(
-                        controller: pager,
-                        itemCount: pages,
-                        itemBuilder: (_, i) => i == 0 ? const SizedBox.expand() : _workspace(i, cfg.pal),
-                      ),
-                    ),
-                  ),
-                  if (editing)
-                    ClockMover(
-                      top: size.height * cfg.clockY,
-                      height: clockHeight(cfg.clockStyle, cfg.clockScale),
-                      onDone: (y) => Store.set(cfg.copy(clockY: y)),
-                      onTap: () => clockSheet(context, lock: false),
-                    ),
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: SlideTransition(
-                      position: Tween(begin: Offset.zero, end: const Offset(0, -1.2)).animate(anyPanel),
-                      child: _topBar(),
-                    ),
-                  ),
-                  Positioned(
-                    left: 14,
-                    right: 14,
-                    bottom: MediaQuery.viewPaddingOf(context).bottom + 8, // clear of the gesture zone
-                    child: SlideTransition(
-                      position: Tween(begin: Offset.zero, end: const Offset(0, 1.3)).animate(anyPanel),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [_workspaceBar(pages, cfg.pal), const SizedBox(height: 8), _dock(cfg)],
-                      ),
-                    ),
-                  ),
-                  Positioned.fill(
-                    child: AnimatedBuilder(
-                      animation: sheet,
-                      builder: (_, child) => IgnorePointer(
-                        ignoring: sheet.value < 0.5,
-                        // drawer is not built at all while closed: no grid, no icons decoded
-                        child: sheet.value == 0 ? const SizedBox.shrink() : child!,
-                      ),
-                      child: SlideTransition(
-                        position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(sheet),
-                        child: _Absorb(
-                          child: Launcher(
-                            key: launcherKey,
-                            apps: visible,
-                            frequent: _frequent(),
-                            onLaunch: (a) {
-                              _launch(a);
-                              closeSheet(instant: true);
-                            },
-                            onMenu: appMenu,
-                            onDrag: _drag,
-                            onDragEnd: _settle,
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  // control center, built only while pulled
-                  Positioned.fill(
-                    child: AnimatedBuilder(
-                      animation: cc,
-                      builder: (_, child) => IgnorePointer(
-                        ignoring: cc.value < 0.5,
-                        child: cc.value == 0 ? const SizedBox.shrink() : child!,
-                      ),
-                      child: SlideTransition(
-                        position: Tween(begin: const Offset(0, -1), end: Offset.zero).animate(cc),
-                        child: _Absorb(
-                          child: ControlCenter(
-                            key: ccKey,
-                            onDrag: (dy) => _ccDrag(dy),
-                            onDragEnd: _ccSettle,
-                            onClose: closeCc,
+                    // control center, built only while pulled
+                    Positioned.fill(
+                      child: AnimatedBuilder(
+                        animation: cc,
+                        builder: (_, child) => IgnorePointer(
+                          ignoring: cc.value < 0.5,
+                          child: cc.value == 0 ? const SizedBox.shrink() : child!,
+                        ),
+                        child: SlideTransition(
+                          position: Tween(begin: const Offset(0, -1), end: Offset.zero).animate(cc),
+                          child: _Absorb(
+                            child: ControlCenter(
+                              key: ccKey,
+                              onDrag: (dy) => _ccDrag(dy),
+                              onDragEnd: _ccSettle,
+                              onClose: closeCc,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

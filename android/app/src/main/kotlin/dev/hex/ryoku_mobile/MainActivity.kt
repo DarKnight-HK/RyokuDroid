@@ -133,7 +133,7 @@ open class MainActivity : FlutterActivity() {
                 // keep it the same picture so nothing breaks the illusion
                 "sysWall" -> {
                     val path = call.argument<String>("path")!!
-                    Natives.io.execute {
+                    Natives.slow.execute { // own thread: never holds up blur/fit
                         try {
                             java.io.FileInputStream(path).use {
                                 android.app.WallpaperManager.getInstance(this).setStream(it, null, true,
@@ -181,7 +181,9 @@ open class MainActivity : FlutterActivity() {
             val src = android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
             val k = maxOf(sw / src.width, sh / src.height)
             val out = android.graphics.Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true)
-            filesDir.listFiles { f -> f.name.startsWith("fit-") }?.forEach { it.delete() }
+            // keep recent ones: an apply still in flight may be using them
+            val old = System.currentTimeMillis() - 120_000
+            filesDir.listFiles { f -> f.name.startsWith("fit-") && f.lastModified() < old }?.forEach { it.delete() }
             val f = File(filesDir, "fit-${System.currentTimeMillis()}.jpg")
             f.outputStream().use { out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 94, it) }
             if (out !== src) out.recycle()
@@ -197,7 +199,8 @@ open class MainActivity : FlutterActivity() {
         val tiny = android.graphics.Bitmap.createScaledBitmap(src, 34, (34f * src.height / src.width).toInt().coerceAtLeast(1), true)
         val mid = android.graphics.Bitmap.createScaledBitmap(tiny, 135, (135f * src.height / src.width).toInt(), true)
         val big = android.graphics.Bitmap.createScaledBitmap(mid, 540, (540f * src.height / src.width).toInt(), true)
-        filesDir.listFiles { f -> f.name.startsWith("blur-") }?.forEach { it.delete() }
+        val old = System.currentTimeMillis() - 120_000
+        filesDir.listFiles { f -> f.name.startsWith("blur-") && f.lastModified() < old }?.forEach { it.delete() }
         val out = File(filesDir, "blur-${System.currentTimeMillis()}.jpg")
         out.outputStream().use { big.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
         listOf(src, tiny, mid, big).distinct().forEach { it.recycle() }

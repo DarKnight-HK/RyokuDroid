@@ -30,6 +30,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     if (widget.editing) {
       live = true;
       Native.battery().then((b) => battery.value = b);
+      _loadAlarm();
       return;
     }
     WidgetsBinding.instance.addObserver(this);
@@ -51,6 +52,16 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     Clock.start();
     Parallax.start();
     battery.value = await Native.battery();
+    _loadAlarm();
+  }
+
+  int? alarm; // next alarm, epoch ms
+  final Map<String, double> _pinch = {}; // live size while pinching
+  double _s0 = 1;
+
+  Future<void> _loadAlarm() async {
+    final a = await Native.nextAlarm();
+    if (mounted) setState(() => alarm = a);
   }
 
   @override
@@ -94,10 +105,15 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
             final clockBehind =
                 cfg.lockDepth &&
                 w.contains('clock') &&
-                !cfg.clockBuried(cfg.lockClockY, clockHeight(cfg.lockClockStyle, cfg.clockScale) / size.height);
+                !cfg.clockBuried(
+                  cfg.lockClockY,
+                  clockHeight(cfg.lockClockStyle, cfg.clockScale, date: cfg.dateFmt) / size.height,
+                );
             final fade = ReverseAnimation(drag);
             final clockTop = size.height * cfg.lockClockY;
-            final clockH = w.contains('clock') ? clockHeight(cfg.lockClockStyle, cfg.clockScale) : 0.0;
+            final clockH = w.contains('clock')
+                ? clockHeight(cfg.lockClockStyle, cfg.clockScale, date: cfg.dateFmt)
+                : 0.0;
             final ci = w.indexOf('clock');
             final body = w.where((id) => id != 'hint' && id != 'clock').toList();
             final before = ci < 0 ? <String>[] : w.take(ci).where(body.contains).toList();
@@ -112,45 +128,87 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     );
   }
 
-  Widget _item(String id, Cfg cfg, Pal p) => switch (id) {
-    'seal' => Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Seal(size: 34, color: p.primary),
-    ),
-    'clock' => BigClock(style: cfg.lockClockStyle, scale: cfg.clockScale),
-    'date' => Padding(
+  /// A lock widget with its own look: size, card or bare, colour.
+  Widget _item(String id, Cfg cfg, Pal p) {
+    if (id == 'clock') return BigClock(style: cfg.lockClockStyle, scale: cfg.clockScale);
+    if (id == 'seal') {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Scaled(
+          scale: _pinch[id] ?? cfg.wScale(id),
+          child: Seal(size: 34, color: _tint(cfg, id, p).primary),
+        ),
+      );
+    }
+    final tp = _tint(cfg, id, p);
+    final body = _content(id, cfg, tp);
+    if (body == null) return const SizedBox.shrink();
+    final pad = EdgeInsets.symmetric(horizontal: 12, vertical: id == 'calendar' ? 10 : 8);
+    return Padding(
       padding: const EdgeInsets.only(top: 14),
-      child: Panel(
-        alpha: 0.45,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: ValueListenableBuilder(valueListenable: Clock.now, builder: (_, n, _) => Eyebrow(dateLine(n), s: 1.2)),
-      ),
-    ),
-    'battery' => Padding(
-      padding: const EdgeInsets.only(top: 14),
-      child: Panel(
-        alpha: 0.45,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: ValueListenableBuilder(
-          valueListenable: battery,
-          builder: (_, b, _) => BatteryMeter(level: b.$1, charging: b.$2),
+      child: Scaled(
+        scale: _pinch[id] ?? cfg.wScale(id),
+        child: PalScope(
+          pal: tp,
+          child: cfg.wCard(id) ? Panel(alpha: 0.45, padding: pad, child: body) : Padding(padding: pad, child: body),
         ),
       ),
+    );
+  }
+
+  /// Palette for one widget: its tint replaces fg (and primary for "accent").
+  Pal _tint(Cfg cfg, String id, Pal p) => switch (cfg.wTint(id)) {
+    'accent' => Pal(bg: p.bg, fg: p.primary, primary: p.primary, gold: p.gold, muted: p.muted, urgent: p.urgent),
+    'light' => Pal(
+      bg: p.bg,
+      fg: const Color(0xFFF5F5F5),
+      primary: const Color(0xFFF5F5F5),
+      gold: p.gold,
+      muted: const Color(0xFFCFCFCF),
+      urgent: p.urgent,
     ),
-    'text' => Padding(
-      padding: const EdgeInsets.only(top: 18),
-      child: Panel(
-        alpha: 0.45,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Text(
-          cfg.lockText,
-          textAlign: TextAlign.center,
-          style: R.mono(13, color: p.fg).copyWith(fontFamilyFallback: const ['Jp', 'sans-serif']),
-        ),
-      ),
-    ),
-    _ => const SizedBox.shrink(),
+    'gold' => Pal(bg: p.bg, fg: p.gold, primary: p.gold, gold: p.gold, muted: p.muted, urgent: p.urgent),
+    _ => p,
   };
+
+  Widget? _content(String id, Cfg cfg, Pal p) => switch (id) {
+    'date' => ValueListenableBuilder(valueListenable: Clock.now, builder: (_, n, _) => Eyebrow(dateLine(n), s: 1.2)),
+    'battery' => ValueListenableBuilder(
+      valueListenable: battery,
+      builder: (_, b, _) => BatteryMeter(level: b.$1, charging: b.$2),
+    ),
+    'text' => Text(
+      cfg.lockText,
+      textAlign: TextAlign.center,
+      style: R.mono(13, color: p.fg).copyWith(fontFamilyFallback: const ['Jp', 'sans-serif']),
+    ),
+    'alarm' => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('󰀠', style: R.mono(14, color: p.primary)),
+        const SizedBox(width: 8),
+        Text(_alarmText(cfg), style: R.mono(13, color: p.fg)),
+      ],
+    ),
+    'calendar' => ValueListenableBuilder(
+      valueListenable: Clock.now,
+      builder: (_, n, _) => MonthGrid(now: n),
+    ),
+    'progress' => ValueListenableBuilder(
+      valueListenable: Clock.now,
+      builder: (_, n, _) => DayProgress(now: n),
+    ),
+    _ => null,
+  };
+
+  String _alarmText(Cfg cfg) {
+    if (alarm == null) return 'no alarm';
+    final t = DateTime.fromMillisecondsSinceEpoch(alarm!);
+    final h = cfg.hour24 ? t.hour : (t.hour % 12 == 0 ? 12 : t.hour % 12);
+    final hm =
+        '${h.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}${cfg.hour24 ? '' : (t.hour < 12 ? ' am' : ' pm')}';
+    return '${weekdayEn[t.weekday - 1].toLowerCase()} $hm';
+  }
 
   Widget _scene(
     BuildContext context,
@@ -270,12 +328,86 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
 
   // ------------------------------------------------------------ editing
 
-  static const _names = {'seal': 'seal', 'date': 'date', 'battery': 'battery', 'text': 'text', 'hint': 'unlock hint'};
+  static const _names = {
+    'seal': 'seal',
+    'date': 'date',
+    'battery': 'battery',
+    'text': 'text',
+    'alarm': 'next alarm',
+    'calendar': 'calendar',
+    'progress': 'day & year',
+    'hint': 'unlock hint',
+  };
+
+  /// Look of one widget, changed live while the sheet stays open:
+  /// card or bare, colour, size (pinch does the same on the widget itself).
+  Widget _styleRow(String id, Pal p) => StatefulBuilder(
+    builder: (context, set) {
+      final c = Store.cfg.value;
+      void put(String k, Object v) {
+        Store.set(Store.cfg.value.withStyle(id, k, v));
+        set(() {});
+      }
+
+      Widget chip(String label, bool on, VoidCallback tap) => GestureDetector(
+        onTap: tap,
+        child: Container(
+          margin: const EdgeInsets.only(right: 6, bottom: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: on ? p.primary : p.bg.withValues(alpha: 0.4),
+            border: Border.all(color: on ? p.primary : p.muted.withValues(alpha: 0.4)),
+            borderRadius: BorderRadius.circular(R.radius),
+          ),
+          child: Text(label, style: R.mono(11.5, color: on ? p.bg : p.fg)),
+        ),
+      );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 8),
+          Wrap(
+            children: [
+              if (id != 'seal') ...[
+                chip('card', c.wCard(id), () => put('card', true)),
+                chip('bare', !c.wCard(id), () => put('card', false)),
+              ],
+              for (final t in ['auto', 'accent', 'light', 'gold']) chip(t, c.wTint(id) == t, () => put('tint', t)),
+            ],
+          ),
+          Row(
+            children: [
+              Text('SIZE', style: R.eyebrow(p.muted, 0.8)),
+              Expanded(
+                child: Slider(
+                  value: c.wScale(id).clamp(0.6, 2.2),
+                  min: 0.6,
+                  max: 2.2,
+                  activeColor: p.primary,
+                  onChanged: (v) => put('s', v),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    },
+  );
 
   /// Outlined, tappable widget while editing.
   Widget _editBox(String id, Pal p, Widget child) => GestureDetector(
     behavior: HitTestBehavior.opaque,
     onTap: () => _widgetSheet(id),
+    // pinch to resize; saved on release
+    onScaleStart: (_) => _s0 = Store.cfg.value.wScale(id),
+    onScaleUpdate: (d) {
+      if (d.pointerCount < 2) return;
+      setState(() => _pinch[id] = (_s0 * d.scale).clamp(0.6, 2.2));
+    },
+    onScaleEnd: (_) {
+      final v = _pinch.remove(id);
+      if (v != null) Store.set(Store.cfg.value.withStyle(id, 's', v));
+    },
     child: DecoratedBox(
       decoration: BoxDecoration(
         border: Border.all(color: p.primary.withValues(alpha: 0.45)),
@@ -325,6 +457,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
               Eyebrow(_names[id] ?? id),
               const SizedBox(height: 4),
               if (id == 'text') row('字', 'edit text', _editText),
+              _styleRow(id, p),
               if (i > 0)
                 row(
                   '↑',

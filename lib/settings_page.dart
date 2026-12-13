@@ -275,6 +275,12 @@ class _SettingsPageState extends State<SettingsPage> {
 
                 if (page == 'home')
                   _section('shell', [
+                    _toggle(
+                      'double tap to lock',
+                      'on empty home space · needs the Ryoku bar service',
+                      c.tapLock,
+                      (v) => put(c.copy(tapLock: v)),
+                    ),
                     _text('seal glyph', c.mark, (v) => put(c.copy(mark: v.isEmpty ? '力' : v.characters.first))),
                     _slider(
                       'icon tint',
