@@ -738,12 +738,19 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                         ),
                       ),
                     ),
+                    // the clock lives on the first page only; elsewhere its handle
+                    // would swallow taps meant for the workspace grid
                     if (editing)
-                      ClockMover(
-                        top: size.height * cfg.clockY,
-                        height: clockHeight(cfg.clockStyle, cfg.clockScale, date: cfg.dateFmt),
-                        onDone: (y) => Store.set(cfg.copy(clockY: y)),
-                        onTap: () => clockSheet(context, lock: false),
+                      ValueListenableBuilder(
+                        valueListenable: page,
+                        builder: (_, pg, _) => pg.round() != 0
+                            ? const Positioned(left: 0, top: 0, child: SizedBox.shrink())
+                            : ClockMover(
+                                top: size.height * cfg.clockY,
+                                height: clockHeight(cfg.clockStyle, cfg.clockScale, date: cfg.dateFmt),
+                                onDone: (y) => Store.set(cfg.copy(clockY: y)),
+                                onTap: () => clockSheet(context, lock: false),
+                              ),
                       ),
                     Positioned(
                       top: 0,

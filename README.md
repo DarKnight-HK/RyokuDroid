@@ -2,6 +2,14 @@
 
 A home screen and lockscreen for Android in the style of the ryoku desktop rice.
 
+## Screenshots
+
+| Home | Lockscreen | App drawer | Control center |
+|:-:|:-:|:-:|:-:|
+| ![Home](docs/screenshots/home.jpg) | ![Lockscreen](docs/screenshots/lock.jpg) | ![App drawer](docs/screenshots/drawer.jpg) | ![Control center](docs/screenshots/control.jpg) |
+
+The app list and carrier names are blurred.
+
 ## Features
 
 - Depth wallpaper: the clock sits between the wallpaper and a cutout of its subject. The cutout is made on the device with ML Kit for any wallpaper. If the subject would cover the clock, the clock moves in front.
