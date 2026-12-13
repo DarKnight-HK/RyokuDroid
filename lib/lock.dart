@@ -57,7 +57,64 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
 
   int? alarm; // next alarm, epoch ms
   final Map<String, double> _pinch = {}; // live size while pinching
+  final Map<String, Offset> _drag = {}; // live position while dragging
   double _s0 = 1;
+  String? sel; // widget the pinch applies to (editing)
+
+  /// Free position: centre x and top y as screen fractions. Null = flows
+  /// above/below the clock as before. The clock always has one.
+  Offset? _at(Cfg cfg, String id) {
+    final live = _drag[id];
+    if (live != null) return live;
+    final m = cfg.lockStyle[id] as Map?;
+    if (id == 'clock') return Offset((m?['x'] as num?)?.toDouble() ?? 0.5, cfg.lockClockY);
+    final x = (m?['x'] as num?)?.toDouble(), y = (m?['y'] as num?)?.toDouble();
+    return x == null || y == null ? null : Offset(x, y);
+  }
+
+  /// A widget pinned at its free position, centred on x, never wider than the screen.
+  Widget _free(Size size, Offset at, Widget child) => Positioned(
+    left: at.dx * size.width,
+    top: at.dy * size.height,
+    child: FractionalTranslation(
+      translation: const Offset(-0.5, 0),
+      child: ConstrainedBox(constraints: BoxConstraints(maxWidth: size.width - 24), child: child),
+    ),
+  );
+
+  double _sizeOf(Cfg cfg, String id) => _pinch[id] ?? cfg.wScale(id);
+
+  void _startGesture(String id) {
+    setState(() => sel = id);
+    _s0 = _sizeOf(Store.cfg.value, id);
+  }
+
+  /// One finger moves the widget, two resize it.
+  void _gesture(String id, ScaleUpdateDetails d, Size size) {
+    final c = Store.cfg.value;
+    if (d.pointerCount >= 2) {
+      setState(() => _pinch[id] = (_s0 * d.scale).clamp(0.5, 2.5));
+      return;
+    }
+    final at = _at(c, id) ?? Offset(0.5, (d.focalPoint.dy / size.height) - 0.03);
+    setState(
+      () => _drag[id] = Offset(
+        (at.dx + d.focalPointDelta.dx / size.width).clamp(0.08, 0.92),
+        (at.dy + d.focalPointDelta.dy / size.height).clamp(0.02, 0.94),
+      ),
+    );
+  }
+
+  void _endGesture(String id) {
+    var c = Store.cfg.value;
+    final s = _pinch.remove(id), at = _drag.remove(id);
+    if (s != null) c = c.withStyle(id, 's', s);
+    if (at != null) {
+      c = c.withStyle(id, 'x', at.dx);
+      c = id == 'clock' ? c.copy(lockClockY: at.dy) : c.withStyle(id, 'y', at.dy);
+    }
+    Store.set(c);
+  }
 
   Future<void> _loadAlarm() async {
     final a = await Native.nextAlarm();
@@ -115,12 +172,12 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                 ? clockHeight(cfg.lockClockStyle, cfg.clockScale, date: cfg.dateFmt)
                 : 0.0;
             final ci = w.indexOf('clock');
-            final body = w.where((id) => id != 'hint' && id != 'clock').toList();
+            final body = w.where((id) => id != 'hint' && id != 'clock' && _at(cfg, id) == null).toList();
             final before = ci < 0 ? <String>[] : w.take(ci).where(body.contains).toList();
             final after = body.where((id) => !before.contains(id)).toList();
 
             Widget item(String id) =>
-                widget.editing && id != 'clock' ? _editBox(id, p, _item(id, cfg, p)) : _item(id, cfg, p);
+                widget.editing ? _editBox(id, p, _item(id, cfg, p)) : _item(id, cfg, p);
             return _scene(context, cfg, p, size, pad, w, clockBehind, fade, clockTop, clockH, before, after, item);
           },
         ),
@@ -130,12 +187,12 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
 
   /// A lock widget with its own look: size, card or bare, colour.
   Widget _item(String id, Cfg cfg, Pal p) {
-    if (id == 'clock') return BigClock(style: cfg.lockClockStyle, scale: cfg.clockScale);
+    if (id == 'clock') return BigClock(style: cfg.lockClockStyle, scale: cfg.clockScale * _sizeOf(cfg, 'clock'));
     if (id == 'seal') {
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Scaled(
-          scale: _pinch[id] ?? cfg.wScale(id),
+          scale: _sizeOf(cfg, id),
           child: Seal(size: 34, color: _tint(cfg, id, p).primary),
         ),
       );
@@ -147,7 +204,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: Scaled(
-        scale: _pinch[id] ?? cfg.wScale(id),
+        scale: _sizeOf(cfg, id),
         child: PalScope(
           pal: tp,
           child: cfg.wCard(id) ? Panel(alpha: 0.45, padding: pad, child: body) : Padding(padding: pad, child: body),
@@ -241,11 +298,21 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
         top: clockTop + clockH + 4,
         child: Column(children: [for (final id in after) item(id)]),
       ),
+      for (final id in w)
+        if (id != 'clock' && id != 'hint' && _at(cfg, id) != null) _free(size, _at(cfg, id)!, item(id)),
     ];
     // "widgets deep": they sit behind the subject too (not while editing: taps must reach them)
     final deep = cfg.widgetDepth && cfg.lockDepth && !widget.editing;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
+      onScaleStart: widget.editing && sel != null ? (_) => _startGesture(sel!) : null,
+      onScaleUpdate: widget.editing && sel != null
+          ? (d) {
+              if (d.pointerCount >= 2) _gesture(sel!, d, size);
+            }
+          : null,
+      onScaleEnd: widget.editing && sel != null ? (_) => _endGesture(sel!) : null,
+      onTap: widget.editing ? () => setState(() => sel = null) : null,
       onVerticalDragUpdate: widget.editing
           ? null
           : (d) => drag.value = (drag.value - d.delta.dy / (size.height * 0.5)).clamp(0, 1),
@@ -261,17 +328,12 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                       children: [
                         if (deep) ...cols,
                         if (clockBehind)
-                          Positioned(
-                            top: clockTop,
-                            left: 0,
-                            right: 0,
-                            child: FadeTransition(
+                          _free(
+                            size,
+                            _at(cfg, 'clock')!,
+                            FadeTransition(
                               opacity: fade,
-                              child: RepaintBoundary(
-                                child: Shifted(
-                                  child: BigClock(style: cfg.lockClockStyle, scale: cfg.clockScale),
-                                ),
-                              ),
+                              child: RepaintBoundary(child: _item('clock', cfg, p)),
                             ),
                           ),
                       ],
@@ -287,20 +349,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                 child: Stack(
                   children: [
                     if (!deep) ...cols,
-                    if (!clockBehind && w.contains('clock'))
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        top: clockTop,
-                        child: Shifted(child: item('clock')),
-                      ),
-                    if (widget.editing && w.contains('clock'))
-                      ClockMover(
-                        top: clockTop,
-                        height: clockH,
-                        onDone: (y) => Store.set(cfg.copy(lockClockY: y)),
-                        onTap: () => clockSheet(context, lock: true),
-                      ),
+                    if ((!clockBehind || widget.editing) && w.contains('clock'))
+                      _free(size, _at(cfg, 'clock')!, item('clock')),
                     if (widget.editing)
                       Positioned(left: 0, right: 0, bottom: pad.bottom + 10, child: _editBar(cfg, p))
                     else if (w.contains('hint'))
@@ -395,26 +445,30 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
   );
 
   /// Outlined, tappable widget while editing.
-  Widget _editBox(String id, Pal p, Widget child) => GestureDetector(
-    behavior: HitTestBehavior.opaque,
-    onTap: () => _widgetSheet(id),
-    // pinch to resize; saved on release
-    onScaleStart: (_) => _s0 = Store.cfg.value.wScale(id),
-    onScaleUpdate: (d) {
-      if (d.pointerCount < 2) return;
-      setState(() => _pinch[id] = (_s0 * d.scale).clamp(0.6, 2.2));
+  /// Editing frame: tap selects (tap again for options), drag moves, pinch
+  /// resizes; the pinch also works anywhere on screen for the selected one.
+  Widget _editBox(String id, Pal p, Widget child) => LayoutBuilder(
+    builder: (context, _) {
+      final size = MediaQuery.sizeOf(context);
+      final on = sel == id;
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (!on) return setState(() => sel = id);
+          id == 'clock' ? clockSheet(context, lock: true) : _widgetSheet(id);
+        },
+        onScaleStart: (_) => _startGesture(id),
+        onScaleUpdate: (d) => _gesture(id, d, size),
+        onScaleEnd: (_) => _endGesture(id),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border.all(color: p.primary.withValues(alpha: on ? 0.95 : 0.4), width: on ? 1.6 : 1),
+            borderRadius: BorderRadius.circular(R.radius + 2),
+          ),
+          child: Padding(padding: const EdgeInsets.all(4), child: child),
+        ),
+      );
     },
-    onScaleEnd: (_) {
-      final v = _pinch.remove(id);
-      if (v != null) Store.set(Store.cfg.value.withStyle(id, 's', v));
-    },
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        border: Border.all(color: p.primary.withValues(alpha: 0.45)),
-        borderRadius: BorderRadius.circular(R.radius + 2),
-      ),
-      child: Padding(padding: const EdgeInsets.all(4), child: child),
-    ),
   );
 
   void _setWidgets(List<String> w) => Store.set(Store.cfg.value.copy(lockWidgets: w));
@@ -458,6 +512,13 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
               const SizedBox(height: 4),
               if (id == 'text') row('字', 'edit text', _editText),
               _styleRow(id, p),
+              if (_at(c, id) != null)
+                row('戻', 'back in line', () {
+                  final m = {...?(c.lockStyle[id] as Map?)?.cast<String, dynamic>()}
+                    ..remove('x')
+                    ..remove('y');
+                  Store.set(Store.cfg.value.copy(lockStyle: {...Store.cfg.value.lockStyle, id: m}));
+                }),
               if (i > 0)
                 row(
                   '↑',

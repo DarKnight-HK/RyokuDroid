@@ -204,7 +204,10 @@ class BigClock extends StatelessWidget {
       builder: (_, n, _) {
         final f = Store.cfg.value.dateFmt;
         final face = _face(p, n);
-        return Center(
+        // shrink-wraps the face, so a small clock only takes its own space
+        return Align(
+          widthFactor: 1,
+          heightFactor: 1,
           child: FittedBox(
             fit: BoxFit.scaleDown,
             child: f == DateFmt.none || style == ClockStyle.minimal
