@@ -1,0 +1,101 @@
+package dev.hex.ryoku_mobile
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.net.Uri
+import android.os.BatteryManager
+import android.provider.Settings
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
+
+/** Calls shared by the home and lock engines. */
+object Natives {
+    val io = Executors.newSingleThreadExecutor()
+    private var appCache: List<Map<String, Any>>? = null
+    @Volatile var appsVersion = 1  // bumps on install/remove/update
+
+    fun invalidateApps() { appCache = null; appsVersion++ }
+
+    fun handle(a: Activity, call: MethodCall, result: MethodChannel.Result): Boolean {
+        when (call.method) {
+            "apps" -> io.execute {
+                val list = appCache ?: listApps(a).also { appCache = it }
+                a.runOnUiThread { result.success(list) }
+            }
+            "appsVersion" -> result.success(appsVersion)
+            "launch" -> {
+                val i = a.packageManager.getLaunchIntentForPackage(call.argument<String>("pkg")!!)
+                if (i != null) a.startActivity(i)
+                result.success(i != null)
+            }
+            "info" -> {
+                a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + call.argument<String>("pkg"))))
+                result.success(true)
+            }
+            "battery" -> {
+                val st = a.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val lvl = st?.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) ?: 0
+                val scale = st?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+                val status = st?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+                result.success(mapOf(
+                    "level" to lvl * 100 / scale.coerceAtLeast(1),
+                    "charging" to (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL),
+                ))
+            }
+            "net" -> {
+                val cm = a.getSystemService(android.net.ConnectivityManager::class.java)
+                val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                val kind = when {
+                    caps == null -> "none"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+                    else -> "other"
+                }
+                val tm = a.getSystemService(android.telephony.TelephonyManager::class.java)
+                val level = try { tm.signalStrength?.level ?: 0 } catch (_: Exception) { 0 }
+                result.success(mapOf("kind" to kind, "level" to level))
+            }
+            "shade" -> { expandShade(a); result.success(true) }
+            else -> return false
+        }
+        return true
+    }
+
+    @SuppressLint("WrongConstant")
+    private fun expandShade(a: Activity) {
+        try {
+            val sb = a.getSystemService("statusbar")
+            Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(sb)
+        } catch (_: Exception) {}
+    }
+
+    private fun listApps(a: Activity): List<Map<String, Any>> {
+        val pm = a.packageManager
+        val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val size = 96
+        return pm.queryIntentActivities(q, 0)
+            .filter { it.activityInfo.packageName != a.packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .map { ri ->
+                val d = ri.loadIcon(pm)
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                d.setBounds(0, 0, size, size)
+                d.draw(Canvas(bmp))
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                bmp.recycle()
+                mapOf(
+                    "label" to ri.loadLabel(pm).toString(),
+                    "pkg" to ri.activityInfo.packageName,
+                    "icon" to out.toByteArray(),
+                )
+            }
+            .sortedBy { (it["label"] as String).lowercase() }
+    }
+}
