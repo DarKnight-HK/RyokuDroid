@@ -72,6 +72,9 @@ flutter:
     - family: Jp
       fonts:
         - asset: assets/fonts/jp.otf
+    - family: Bubble
+      fonts:
+        - asset: assets/fonts/bubble.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

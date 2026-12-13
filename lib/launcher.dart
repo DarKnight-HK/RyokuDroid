@@ -66,6 +66,8 @@ class LauncherState extends State<Launcher> {
   final ctrl = TextEditingController();
   final node = FocusNode();
   final pages = PageController();
+  final chipScroll = ScrollController();
+  final chipKeys = <int, GlobalKey>{};
   final scrolls = <int, ScrollController>{};
   int cat = 0;
   String q = '';
@@ -95,6 +97,7 @@ class LauncherState extends State<Launcher> {
     ctrl.dispose();
     node.dispose();
     pages.dispose();
+    chipScroll.dispose();
     for (final c in scrolls.values) {
       c.dispose();
     }
@@ -191,10 +194,12 @@ class LauncherState extends State<Launcher> {
                     SizedBox(
                       height: 34,
                       child: ListView(
+                        controller: chipScroll,
                         scrollDirection: Axis.horizontal,
                         children: [
                           for (final i in vis)
                             GestureDetector(
+                              key: chipKeys.putIfAbsent(i, GlobalKey.new),
                               onTap: () => pages.animateToPage(
                                 vis.indexOf(i),
                                 duration: const Duration(milliseconds: 260),
@@ -239,6 +244,16 @@ class LauncherState extends State<Launcher> {
                           cat = vis[i];
                           scrub = null;
                         });
+                        // keep the selected chip on screen
+                        final ctx = chipKeys[vis[i]]?.currentContext;
+                        if (ctx != null) {
+                          Scrollable.ensureVisible(
+                            ctx,
+                            alignment: 0.5,
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutCubic,
+                          );
+                        }
                       },
                       itemBuilder: (_, i) => _page(p, vis[i]),
                     ),
@@ -518,14 +533,14 @@ class _Row extends StatelessWidget {
           children: [
             Container(width: 2, height: 22, color: cursor ? p.primary : Colors.transparent),
             const SizedBox(width: 8),
-            Tinted(icon: app.icon, size: 38),
+            Tinted(icon: app.icon, size: 34),
             const SizedBox(width: 14),
             Expanded(
               child: Text(
                 app.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: R.mono(15, color: p.fg.withValues(alpha: 0.92)),
+                style: R.mono(13.5, color: p.fg.withValues(alpha: 0.92)),
               ),
             ),
             if (tag != null) Text(tag.jp, style: R.jp(12, color: p.muted.withValues(alpha: 0.7))),

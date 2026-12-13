@@ -19,7 +19,7 @@ import java.io.File
  * aspect as the wallpaper, so both layers line up under BoxFit.cover.
  */
 object Depth {
-    private const val MAX_SIDE = 2460
+    private const val MAX_SIDE = 2800 // ≥ screen-cover size: the cutout must be as sharp as the wall
     private val handler = Handler(Looper.getMainLooper())
 
     fun cut(ctx: Context, wallPath: String, done: (Map<String, Any>?, String?) -> Unit) {
@@ -97,7 +97,13 @@ object Depth {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, o)
         var sample = 1
-        while (maxOf(o.outWidth, o.outHeight) / sample > MAX_SIDE) sample *= 2
-        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        // power-of-two decode only while it stays above MAX_SIDE, then an exact
+        // filtered scale: never halve a 2700px wall down to 1350
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+        val b = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val side = maxOf(b.width, b.height)
+        if (side <= MAX_SIDE) return b
+        val k = MAX_SIDE.toFloat() / side
+        return Bitmap.createScaledBitmap(b, (b.width * k).toInt(), (b.height * k).toInt(), true).also { if (it !== b) b.recycle() }
     }
 }

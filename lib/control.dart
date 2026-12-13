@@ -28,6 +28,8 @@ class ControlCenterState extends State<ControlCenter> {
   double bright = 0.5;
   bool canBright = false;
   Timer? _debounce;
+  Map<String, bool> states = const {};
+  (List<Sim>, List<String>) cell = (const [], const []);
 
   /// Called by home when the panel starts opening.
   Future<void> open() async {
@@ -35,6 +37,8 @@ class ControlCenterState extends State<ControlCenter> {
     final (b, can) = await Native.brightness();
     bright = b;
     canBright = can;
+    states = await Native.states();
+    cell = await Native.cell();
     Native.on('cc', _changed);
     if (access) await Native.ccWatch(true);
     await _load();
@@ -177,53 +181,133 @@ class ControlCenterState extends State<ControlCenter> {
       );
     }
 
+    bool st(String k) => states[k] ?? false;
+    final bar = st('bar');
+
+    /// Runs an accessibility action, closing the panel first so it isn't in the way.
+    void sys(String a) {
+      if (!bar) {
+        Native.barSettings(); // these need the Ryoku bar service
+        return;
+      }
+      widget.onClose();
+      Native.sys(a);
+    }
+
+    void flip(String k) => setState(() => states = {...states, k: !st(k)});
+
+    final tiles = <Widget>[
+      t('󰖩', 'wifi', tap: () => Native.panel('internet')),
+      t('󰳎', 'data', on: st('data'), tap: () => sys('tile:mobile data|data'), long: () => Native.panel('internet')),
+      t('󰂯', 'bt', tap: () => Native.panel('bluetooth')),
+      t('󰀝', 'airplane', on: st('airplane'), tap: () => sys('tile:airplane|flight')),
+      t(
+        '󰛨',
+        'torch',
+        on: torch,
+        tap: () async {
+          final ok = await Native.torch(!torch);
+          if (ok) setState(() => torch = !torch);
+        },
+      ),
+      t(
+        '󰂛',
+        'dnd',
+        on: dnd,
+        tap: () {
+          if (!access) {
+            Native.requestNotifAccess();
+            return;
+          }
+          Native.dnd(!dnd);
+          setState(() => dnd = !dnd);
+        },
+      ),
+      t(
+        '󰑵',
+        'rotate',
+        on: st('rotate'),
+        tap: () async {
+          if (await Native.rotate(!st('rotate'))) flip('rotate');
+        },
+      ),
+      t(
+        '󰖔',
+        'night',
+        on: st('night'),
+        tap: () async {
+          if (st('secure') && await Native.night(!st('night'))) {
+            flip('night');
+          } else {
+            sys('tile:night light|night|eye');
+          }
+        },
+      ),
+      t('󰀂', 'hotspot', tap: () => Native.panel('hotspot')),
+      t('󰍎', 'location', tap: () => Native.panel('location')),
+      t('󰑋', 'record', tap: () => sys('tile:screen record|record')),
+      t('󰹑', 'shot', tap: () => sys('screenshot')),
+      t('󰂏', 'saver', on: st('saver'), tap: () => sys('tile:battery saver|power saving|saver')),
+      t('󰔎', 'dark', on: st('dark'), tap: () => sys('tile:dark')),
+      t('󰕾', 'sound', tap: () => Native.panel('volume')),
+      t(
+        '󰂚',
+        'system',
+        tap: () {
+          widget.onClose();
+          Native.shade(); // the stock shade is one tap away for anything we lack
+        },
+      ),
+    ];
+
     return Column(
       children: [
-        Row(
-          children: [
-            t('󰖩', 'wifi', tap: () => Native.panel('internet')),
-            t('󰂯', 'bt', tap: () => Native.panel('bluetooth')),
-            t(
-              '󰛨',
-              'torch',
-              on: torch,
-              tap: () async {
-                final ok = await Native.torch(!torch);
-                if (ok) setState(() => torch = !torch);
-              },
-            ),
-            t(
-              '󰂛',
-              'dnd',
-              on: dnd,
-              tap: () {
-                if (!access) {
-                  Native.requestNotifAccess();
-                  return;
-                }
-                Native.dnd(!dnd);
-                setState(() => dnd = !dnd);
-              },
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            t('󰀂', 'hotspot', tap: () => Native.panel('hotspot')),
-            t('󰍎', 'location', tap: () => Native.panel('location')),
-            t('󰕾', 'sound', tap: () => Native.panel('volume')),
-            t(
-              '󰂚',
-              'system',
-              tap: () {
-                widget.onClose();
-                Native.shade(); // the stock shade is one tap away for anything we lack
-              },
-            ),
-          ],
-        ),
+        _network(p),
+        const SizedBox(height: 8),
+        for (var r = 0; r < tiles.length; r += 4) ...[
+          if (r > 0) const SizedBox(height: 6),
+          Row(children: tiles.sublist(r, r + 4)),
+        ],
       ],
+    );
+  }
+
+  /// SIMs with carrier, type and bars; VoLTE / VoWiFi when the system shows them.
+  Widget _network(Pal p) {
+    final (sims, ims) = cell;
+    if (sims.isEmpty) return const SizedBox.shrink();
+    return Panel(
+      alpha: 0.5,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Row(
+        children: [
+          for (final s in sims) ...[
+            Text('SIM${s.slot + 1}', style: R.eyebrow(s.data ? p.primary : p.muted, 0.8)),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                s.carrier.isEmpty ? '—' : s.carrier,
+                overflow: TextOverflow.ellipsis,
+                style: R.mono(11, color: p.fg),
+              ),
+            ),
+            const SizedBox(width: 6),
+            CellMeter(sims: [s], ims: const [], wifi: false),
+            const SizedBox(width: 14),
+          ],
+          const Spacer(),
+          for (final t in ims)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(t, style: R.eyebrow(p.muted, 0.8)),
+            ),
+          const SizedBox(width: 8),
+          GestureDetector(
+            onTap: () => Native.sys('power'),
+            child: Text('󰐥', style: R.mono(16, color: p.primary)),
+          ),
+        ],
+      ),
     );
   }
 

@@ -65,6 +65,18 @@ class RyokuApp : Application() {
         return engine
     }
 
+    /** Engine for the control center pulled down over other apps. */
+    fun warmCcEngine(): FlutterEngine {
+        FlutterEngineCache.getInstance().get(CC)?.let { return it }
+        val loader = FlutterInjector.instance().flutterLoader()
+        loader.startInitialization(this)
+        loader.ensureInitializationComplete(this, null)
+        val entry = DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "ccMain")
+        val engine = group.createAndRunEngine(FlutterEngineGroup.Options(this).setDartEntrypoint(entry))
+        FlutterEngineCache.getInstance().put(CC, engine)
+        return engine
+    }
+
     fun showLock(preview: Boolean = false) {
         warmLockEngine()
         startActivity(Intent(this, LockActivity::class.java).putExtra("preview", preview).addFlags(
@@ -72,5 +84,5 @@ class RyokuApp : Application() {
         ))
     }
 
-    companion object { const val LOCK = "lock" }
+    companion object { const val LOCK = "lock"; const val CC = "cc" }
 }

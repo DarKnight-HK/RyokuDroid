@@ -24,6 +24,15 @@ class Media {
   final Uint8List? art;
 }
 
+class Sim {
+  const Sim(this.slot, this.carrier, this.level, this.type, this.data);
+  final int slot, level;
+  final String carrier, type;
+  final bool data;
+  factory Sim.fromMap(Map<String, dynamic> m) =>
+      Sim(m['slot'] as int, m['carrier'] as String, m['level'] as int, m['type'] as String, m['data'] as bool);
+}
+
 class Native {
   static const _ch = MethodChannel('ryoku/native');
   static final _handlers = <String, VoidCallback>{};
@@ -32,8 +41,14 @@ class Native {
   /// Native → Dart events: 'home' (home key on home), 'shown' (lock visible).
   static void on(String event, VoidCallback cb) {
     _handlers[event] = cb;
-    _ch.setMethodCallHandler((call) async => _handlers[call.method]?.call());
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'hide') return onHide?.call((call.arguments as List).cast<String>());
+      _handlers[call.method]?.call();
+    });
   }
+
+  /// adb setup: `am start -n dev.hex.ryoku_mobile/.MainActivity --esa hide pkg1,pkg2`
+  static void Function(List<String>)? onHide;
 
   static Future<int> appsVersion() async => await _ch.invokeMethod<int>('appsVersion') ?? 0;
 
@@ -108,8 +123,29 @@ class Native {
 
   static Future<String> wallsDir() async => (await _ch.invokeMethod<String>('wallsDir'))!;
 
+  /// Downscale a huge wallpaper to just cover the screen; returns the path to use.
+  static Future<String> fitWall(String path) async => await _ch.invokeMethod<String>('fitWall', {'path': path}) ?? path;
+  static Future<String> hash(String secret, String salt) async =>
+      (await _ch.invokeMethod<String>('hash', {'secret': secret, 'salt': salt}))!;
   static Future<String?> blur(String path) => _ch.invokeMethod<String>('blur', {'path': path});
 
+  /// Every active SIM plus the VoLTE / VoWiFi flags.
+  static Future<(List<Sim>, List<String>)> cell() async {
+    final m = await _ch.invokeMapMethod<String, dynamic>('cell') ?? {};
+    return (
+      [for (final s in (m['sims'] as List? ?? const [])) Sim.fromMap((s as Map).cast<String, dynamic>())],
+      (m['ims'] as List? ?? const []).cast<String>(),
+    );
+  }
+
+  /// Accessibility-only actions: screenshot, power, lock, tile:<labels>.
+  static Future<bool> sys(String a) async => await _ch.invokeMethod<bool>('sys', {'a': a}) ?? false;
+  static Future<Map<String, bool>> states() async => (await _ch.invokeMapMethod<String, bool>('states')) ?? const {};
+  static Future<bool> rotate(bool on) async => await _ch.invokeMethod<bool>('rotate', {'on': on}) ?? false;
+  static Future<bool> night(bool on) async => await _ch.invokeMethod<bool>('night', {'on': on}) ?? false;
+  static Future<void> ccDone() => _ch.invokeMethod('ccDone');
+  static Future<bool> barOn() async => await _ch.invokeMethod<bool>('barOn') ?? false;
+  static Future<void> barSettings() => _ch.invokeMethod('barSettings');
   static Future<void> previewLock() => _ch.invokeMethod('previewLock');
 
   static Future<(String, int)> net() async {

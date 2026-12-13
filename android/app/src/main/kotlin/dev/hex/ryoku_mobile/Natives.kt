@@ -86,7 +86,34 @@ object Natives {
                 val level = try { tm.signalStrength?.level ?: 0 } catch (_: Exception) { 0 }
                 result.success(mapOf("kind" to kind, "level" to level))
             }
-            "shade" -> { expandShade(a); result.success(true) }
+            "cell" -> result.success(mapOf("sims" to Cell.toMap(a), "ims" to Cell.ims.toList()))
+            "sys" -> {
+                val bar = BarService.instance
+                bar?.action(call.argument<String>("a")!!)
+                result.success(bar != null)
+            }
+            "states" -> {
+                val cr = a.contentResolver
+                val pm = a.getSystemService(android.os.PowerManager::class.java)
+                val ui = a.getSystemService(android.app.UiModeManager::class.java)
+                result.success(mapOf(
+                    "rotate" to (Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1),
+                    "night" to (Settings.Secure.getInt(cr, "night_display_activated", 0) == 1),
+                    "airplane" to (Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0) == 1),
+                    "data" to (Settings.Global.getInt(cr, "mobile_data", 1) == 1),
+                    "saver" to pm.isPowerSaveMode,
+                    "dark" to (ui.nightMode == android.app.UiModeManager.MODE_NIGHT_YES),
+                    "bar" to (BarService.instance != null),
+                    "secure" to (a.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == android.content.pm.PackageManager.PERMISSION_GRANTED),
+                ))
+            }
+            "rotate" -> result.success(try {
+                Settings.System.canWrite(a) && Settings.System.putInt(a.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (call.argument<Boolean>("on") == true) 1 else 0)
+            } catch (_: Exception) { false })
+            "night" -> result.success(try {
+                Settings.Secure.putInt(a.contentResolver, "night_display_activated", if (call.argument<Boolean>("on") == true) 1 else 0)
+            } catch (_: Exception) { false })
+            "shade" -> { BarService.allowShadeUntil = System.currentTimeMillis() + 15_000; expandShade(a); result.success(true) }
             else -> return false
         }
         return true

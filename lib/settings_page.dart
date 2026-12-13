@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'crop.dart';
+import 'lock.dart';
 import 'native.dart';
 import 'settings.dart';
 import 'theme.dart';
+import 'vault.dart';
 import 'walls.dart';
 import 'widgets.dart';
 
@@ -16,6 +19,16 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool busy = false;
+  String? page; // null = the index
+
+  static const _pages = [
+    ('look', '壁', 'look', 'wallpaper, colours, text size'),
+    ('clock', '時', 'clock', 'style, size, position'),
+    ('bar', '帯', 'status bar', 'what the top bar shows, bar in every app'),
+    ('home', '殻', 'home', 'dock, icons, seal'),
+    ('lock', '錠', 'lockscreen', 'ryoku lock, widgets, depth'),
+    ('vault', '隠', 'vault', 'hidden apps, secret, gestures'),
+  ];
   String? status; // shown under the title while depth/colour work runs
   List<App> apps = [];
   List<String> hidden = [];
@@ -91,166 +104,249 @@ class _SettingsPageState extends State<SettingsPage> {
       valueListenable: Store.cfg,
       builder: (context, c, _) {
         final p = c.pal;
-        return Scaffold(
-          backgroundColor: p.bg,
-          body: ListView(
-            padding: EdgeInsets.fromLTRB(16, safeTop(context) + 12, 16, pad.bottom + 30),
-            children: [
-              Row(
-                children: [
-                  Text('設定', style: R.jp(28, color: p.primary)),
-                  const SizedBox(width: 12),
-                  Text('RYOKU · MOBILE', style: R.eyebrow(p.muted, 1.2)),
-                  const Spacer(),
-                  if (busy)
-                    SizedBox.square(
-                      dimension: 14,
-                      child: CircularProgressIndicator(strokeWidth: 1.5, color: p.primary),
-                    ),
-                ],
-              ),
-              if (status != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(status!, style: R.mono(11, color: p.primary)),
-                ),
-              const SizedBox(height: 22),
-
-              _section('wallpaper', [
-                _action('wallpapers', 'your collection + wallhaven search', '壁', () {
-                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WallsPage()));
-                }),
-                _action('from file', c.bundled ? 'ryoku default' : 'pick any image', '選', _pickWall),
-                if (!c.bundled)
-                  _action(
-                    'auto cutout',
-                    c.subject != null ? 'subject cut · tap to redo' : 'cut the subject out',
-                    '切',
-                    _cut,
-                  ),
-                _action('cutout from file', 'use your own png (ryoku stage)', '層', _pickSubject),
-                if (!c.bundled)
-                  _action(
-                    'reset',
-                    'back to ryoku wall',
-                    '戻',
-                    () => Store.setWall(c.copy(wall: null, subject: null, subjectRows: const [])),
-                  ),
-                _toggle('depth effect', 'clock between wall and subject', c.depth, (v) => put(c.copy(depth: v))),
-                _slider('parallax', c.parallax, 0, 1, (v) {
-                  put(c.copy(parallax: v));
-                  v > 0 ? Parallax.start() : Parallax.stop();
-                }, label: c.parallax == 0 ? 'off · sensor idle' : '${(c.parallax * 100).round()}%'),
-              ]),
-
-              _section('color', [
-                _segments<ColorMode>(ColorMode.values, c.colorMode, (m) => put(c.copy(colorMode: m), recolor: true)),
-                const SizedBox(height: 10),
-                if (c.colorMode == ColorMode.custom)
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final s in const [
-                        0xFFFFB782,
-                        0xFFE34234,
-                        0xFFE6C277,
-                        0xFF7FB8A4,
-                        0xFF8AA4FF,
-                        0xFFC49BFF,
-                        0xFFFF8FB1,
-                        0xFFB0B0B0,
-                      ])
-                        GestureDetector(
-                          onTap: () => put(c.copy(seed: s), recolor: true),
-                          child: Container(
-                            width: 30,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              color: Color(s),
-                              borderRadius: BorderRadius.circular(R.radius - 2),
-                              border: Border.all(color: c.seed == s ? p.fg : Colors.transparent, width: 1.5),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                const SizedBox(height: 10),
+        return PopScope(
+          canPop: page == null,
+          onPopInvokedWithResult: (did, _) {
+            if (!did) setState(() => page = null);
+          },
+          child: Scaffold(
+            backgroundColor: p.bg,
+            body: ListView(
+              padding: EdgeInsets.fromLTRB(16, safeTop(context) + 12, 16, pad.bottom + 30),
+              children: [
                 Row(
                   children: [
-                    for (final col in [p.bg, p.fg, p.primary, p.gold, p.muted, p.urgent])
-                      Expanded(
-                        child: Container(height: 16, margin: const EdgeInsets.only(right: 3), color: col),
+                    GestureDetector(
+                      onTap: page == null ? null : () => setState(() => page = null),
+                      child: Text(page == null ? '設定' : '←', style: R.jp(28, color: p.primary)),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      page == null ? 'RYOKU · SETTINGS' : _pages.firstWhere((x) => x.$1 == page).$3.toUpperCase(),
+                      style: R.eyebrow(p.muted, 1.2),
+                    ),
+                    const Spacer(),
+                    if (busy)
+                      SizedBox.square(
+                        dimension: 14,
+                        child: CircularProgressIndicator(strokeWidth: 1.5, color: p.primary),
                       ),
                   ],
                 ),
-              ]),
-
-              _section('clock', [
-                _segments<ClockStyle>(ClockStyle.values, c.clockStyle, (s) => put(c.copy(clockStyle: s))),
-                _slider(
-                  'size',
-                  c.clockScale,
-                  0.6,
-                  1.4,
-                  (v) => put(c.copy(clockScale: v)),
-                  label: '${(c.clockScale * 100).round()}%',
-                ),
-                _slider(
-                  'height',
-                  c.clockY,
-                  0.04,
-                  0.6,
-                  (v) => put(c.copy(clockY: v)),
-                  label: '${(c.clockY * 100).round()}%',
-                ),
-              ]),
-
-              _section('shell', [
-                _text('seal glyph', c.mark, (v) => put(c.copy(mark: v.isEmpty ? '力' : v.characters.first))),
-                _slider(
-                  'icon tint',
-                  c.iconTint,
-                  0,
-                  1,
-                  (v) => put(c.copy(iconTint: v)),
-                  label: c.iconTint == 0 ? 'original' : '${(c.iconTint * 100).round()}%',
-                ),
-                _toggle('dock labels', 'show names under pinned apps', c.dockLabels, (v) => put(c.copy(dockLabels: v))),
-              ]),
-
-              _section('hidden apps · ${hidden.length}', [
-                if (hidden.isEmpty)
-                  Text('long-press an app in the launcher to hide it', style: R.mono(11, color: p.muted)),
-                for (final a in apps.where((a) => hidden.contains(a.pkg)))
-                  _rowShell(
-                    a.label,
-                    a.pkg,
-                    Text(
-                      '[show]',
-                      style: R.mono(11, color: p.primary, w: FontWeight.w700),
-                    ),
-                    onTap: () {
-                      setState(() => hidden.remove(a.pkg));
-                      Store.setHidden(hidden);
-                    },
+                if (status != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(status!, style: R.mono(11, color: p.primary)),
                   ),
-              ]),
+                const SizedBox(height: 22),
 
-              _section('lockscreen', [
-                _toggle('ryoku lock', 'shown over the system keyguard; your PIN still applies', c.lock, _toggleLock),
-                if (c.lock) ...[
-                  _segments<ClockStyle>(ClockStyle.values, c.lockClockStyle, (s) => put(c.copy(lockClockStyle: s))),
-                  _toggle('depth clock', 'clock behind the subject', c.lockDepth, (v) => put(c.copy(lockDepth: v))),
-                  _text('custom text', c.lockText, (v) => put(c.copy(lockText: v))),
-                  const SizedBox(height: 8),
-                  Text('WIDGETS · DRAG TO ORDER', style: R.eyebrow(p.muted)),
-                  const SizedBox(height: 6),
-                  _lockWidgetList(c),
-                  _action('preview', 'show the lock now', '見', Native.previewLock),
+                if (page == null) ...[
+                  for (final (id, glyph, title, sub) in _pages)
+                    _action(title, sub, glyph, () => setState(() => page = id)),
                 ],
-              ]),
-            ],
+                if (page == 'look')
+                  _section('text', [
+                    _slider(
+                      'text size',
+                      c.textScale,
+                      0.75,
+                      1.15,
+                      (v) => put(c.copy(textScale: v)),
+                      label: '${(c.textScale * 100).round()}%',
+                    ),
+                  ]),
+                if (page == 'bar')
+                  _section('status bar', [
+                    _toggle('weekday', 'SUN next to the time', c.barDay, (v) => put(c.copy(barDay: v))),
+                    _toggle('network', 'signal bars, 4G/5G, VoLTE, wifi', c.barNet, (v) => put(c.copy(barNet: v))),
+                    _toggle('battery number', 'percentage next to the glyph', c.barPct, (v) => put(c.copy(barPct: v))),
+                    _toggle(
+                      'solid strip',
+                      'home bar on a solid band instead of a fade',
+                      c.barSolid,
+                      (v) => put(c.copy(barSolid: v)),
+                    ),
+                    _action(
+                      'ryoku bar everywhere',
+                      'replace the stock bar + shade in every app · accessibility → Ryoku bar',
+                      '帯',
+                      Native.barSettings,
+                    ),
+                  ]),
+                if (page == 'look')
+                  _section('wallpaper', [
+                    _action('wallpapers', 'your collection + wallhaven search', '壁', () {
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WallsPage()));
+                    }),
+                    _action('crop & position', 'drag and pinch to frame it', '切', () {
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CropPage()));
+                    }),
+                    _action('from file', c.bundled ? 'ryoku default' : 'pick any image', '選', _pickWall),
+                    if (!c.bundled)
+                      _action(
+                        'auto cutout',
+                        c.subject != null ? 'subject cut · tap to redo' : 'cut the subject out',
+                        '切',
+                        _cut,
+                      ),
+                    _action('cutout from file', 'use your own png (ryoku stage)', '層', _pickSubject),
+                    if (!c.bundled)
+                      _action(
+                        'reset',
+                        'back to ryoku wall',
+                        '戻',
+                        () => Store.setWall(c.copy(wall: null, subject: null, subjectRows: const [])),
+                      ),
+                    _toggle('depth effect', 'clock between wall and subject', c.depth, (v) => put(c.copy(depth: v))),
+                    _slider('parallax', c.parallax, 0, 1, (v) {
+                      put(c.copy(parallax: v));
+                      v > 0 ? Parallax.start() : Parallax.stop();
+                    }, label: c.parallax == 0 ? 'off · sensor idle' : '${(c.parallax * 100).round()}%'),
+                  ]),
+
+                if (page == 'look')
+                  _section('color', [
+                    _segments<ColorMode>(
+                      ColorMode.values,
+                      c.colorMode,
+                      (m) => put(c.copy(colorMode: m), recolor: true),
+                    ),
+                    const SizedBox(height: 10),
+                    if (c.colorMode == ColorMode.custom)
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final s in const [
+                            0xFFFFB782,
+                            0xFFE34234,
+                            0xFFE6C277,
+                            0xFF7FB8A4,
+                            0xFF8AA4FF,
+                            0xFFC49BFF,
+                            0xFFFF8FB1,
+                            0xFFB0B0B0,
+                          ])
+                            GestureDetector(
+                              onTap: () => put(c.copy(seed: s), recolor: true),
+                              child: Container(
+                                width: 30,
+                                height: 30,
+                                decoration: BoxDecoration(
+                                  color: Color(s),
+                                  borderRadius: BorderRadius.circular(R.radius - 2),
+                                  border: Border.all(color: c.seed == s ? p.fg : Colors.transparent, width: 1.5),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        for (final col in [p.bg, p.fg, p.primary, p.gold, p.muted, p.urgent])
+                          Expanded(
+                            child: Container(height: 16, margin: const EdgeInsets.only(right: 3), color: col),
+                          ),
+                      ],
+                    ),
+                  ]),
+
+                if (page == 'clock')
+                  _section('clock', [
+                    _segments<ClockStyle>(ClockStyle.values, c.clockStyle, (s) => put(c.copy(clockStyle: s))),
+                    _slider(
+                      'size',
+                      c.clockScale,
+                      0.6,
+                      1.4,
+                      (v) => put(c.copy(clockScale: v)),
+                      label: '${(c.clockScale * 100).round()}%',
+                    ),
+                    _slider(
+                      'height',
+                      c.clockY,
+                      0.04,
+                      0.6,
+                      (v) => put(c.copy(clockY: v)),
+                      label: '${(c.clockY * 100).round()}%',
+                    ),
+                  ]),
+
+                if (page == 'home')
+                  _section('shell', [
+                    _text('seal glyph', c.mark, (v) => put(c.copy(mark: v.isEmpty ? '力' : v.characters.first))),
+                    _slider(
+                      'icon tint',
+                      c.iconTint,
+                      0,
+                      1,
+                      (v) => put(c.copy(iconTint: v)),
+                      label: c.iconTint == 0 ? 'original' : '${(c.iconTint * 100).round()}%',
+                    ),
+                    _toggle(
+                      'dock labels',
+                      'show names under pinned apps',
+                      c.dockLabels,
+                      (v) => put(c.copy(dockLabels: v)),
+                    ),
+                  ]),
+
+                if (page == 'vault')
+                  ValueListenableBuilder(
+                    valueListenable: Vault.cfg,
+                    builder: (context, v, _) => _section('vault · hidden apps', [
+                      if (!v.armed)
+                        _action(
+                          'set a secret',
+                          'pin, password or pattern · guards hidden apps',
+                          '鍵',
+                          () => setupSecret(context),
+                        )
+                      else ...[
+                        _action('open vault', '${hidden.length} hidden · needs your ${v.kind.name}', '隠', () async {
+                          if (await askSecret(context) && context.mounted) {
+                            await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const VaultPage()));
+                            final h = await Store.hidden();
+                            if (mounted) setState(() => hidden = h);
+                          }
+                        }),
+                        _action('change secret', 'current: ${v.kind.name}', '鍵', () => setupSecret(context)),
+                        const SizedBox(height: 8),
+                        Text('OPEN FROM HOME WITH', style: R.eyebrow(p.muted)),
+                        const SizedBox(height: 4),
+                        for (final MapEntry(key: id, value: name) in Vault.gestureNames.entries)
+                          _toggle(name, 'on the home screen', v.gestures.contains(id), (on) {
+                            Vault.save(v.copy(gestures: on ? {...v.gestures, id} : ({...v.gestures}..remove(id))));
+                          }),
+                      ],
+                    ]),
+                  ),
+
+                if (page == 'lock')
+                  _section('lockscreen', [
+                    _action('edit lockscreen', 'clock, widgets and layout, live', '錠', () {
+                      Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LockScreen(editing: true)));
+                    }),
+                    _toggle(
+                      'ryoku lock',
+                      'shown over the system keyguard; your PIN still applies',
+                      c.lock,
+                      _toggleLock,
+                    ),
+                    if (c.lock) ...[
+                      _segments<ClockStyle>(ClockStyle.values, c.lockClockStyle, (s) => put(c.copy(lockClockStyle: s))),
+                      _toggle('depth clock', 'clock behind the subject', c.lockDepth, (v) => put(c.copy(lockDepth: v))),
+                      _text('custom text', c.lockText, (v) => put(c.copy(lockText: v))),
+                      const SizedBox(height: 8),
+                      Text('WIDGETS · DRAG TO ORDER', style: R.eyebrow(p.muted)),
+                      const SizedBox(height: 6),
+                      _lockWidgetList(c),
+                      _action('preview', 'show the lock now', '見', Native.previewLock),
+                    ],
+                  ]),
+              ],
+            ),
           ),
         );
       },
@@ -370,26 +466,36 @@ class _SettingsPageState extends State<SettingsPage> {
     final p = Pal.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
+      // four per row, so long enums wrap instead of squeezing
+      child: Column(
         children: [
-          for (final v in values)
-            Expanded(
-              child: GestureDetector(
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  on(v);
-                },
-                child: Container(
-                  margin: const EdgeInsets.only(right: 4),
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: p.primary.withValues(alpha: v == current ? R.selectedFill : 0.04),
-                    border: Border.all(color: v == current ? p.primary : p.muted.withValues(alpha: 0.3)),
-                    borderRadius: BorderRadius.circular(R.radius - 3),
-                  ),
-                  child: Text(v.name.toUpperCase(), style: R.eyebrow(v == current ? p.fg : p.muted)),
-                ),
+          for (var r = 0; r < values.length; r += 4)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                children: [
+                  for (final v in values.skip(r).take(4))
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          on(v);
+                        },
+                        child: Container(
+                          margin: const EdgeInsets.only(right: 4),
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: p.primary.withValues(alpha: v == current ? R.selectedFill : 0.04),
+                            border: Border.all(color: v == current ? p.primary : p.muted.withValues(alpha: 0.3)),
+                            borderRadius: BorderRadius.circular(R.radius - 3),
+                          ),
+                          child: Text(v.name.toUpperCase(), style: R.eyebrow(v == current ? p.fg : p.muted)),
+                        ),
+                      ),
+                    ),
+                  for (var k = values.skip(r).take(4).length; k < 4; k++) const Expanded(child: SizedBox()),
+                ],
               ),
             ),
         ],

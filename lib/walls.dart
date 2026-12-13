@@ -153,7 +153,9 @@ class _WallsPageState extends State<WallsPage> {
 /// Portrait thumbnail grid, decoded at thumbnail size only.
 Widget _grid(Pal p, List<(ImageProvider, bool, VoidCallback)> items, {String empty = '', ScrollController? scroll}) {
   if (items.isEmpty) {
-    return Center(child: Text(empty, style: R.mono(12, color: p.muted)));
+    return Center(
+      child: Text(empty, style: R.mono(12, color: p.muted)),
+    );
   }
   return GridView.builder(
     controller: scroll,

@@ -17,8 +17,8 @@ object NotificationManagerCompatLite {
             ?.contains(a.packageName) == true
 }
 
-class MainActivity : FlutterActivity() {
-    private lateinit var channel: MethodChannel
+open class MainActivity : FlutterActivity() {
+    protected lateinit var channel: MethodChannel
     private var pending: MethodChannel.Result? = null
     private var pendingName = ""
 
@@ -123,11 +123,56 @@ class MainActivity : FlutterActivity() {
                     val out = blurWall(call.argument<String>("path")!!)
                     runOnUiThread { result.success(out) }
                 }
+                "fitWall" -> Natives.io.execute {
+                    val out = fitWall(call.argument<String>("path")!!)
+                    runOnUiThread { result.success(out) }
+                }
+                "hash" -> Natives.io.execute {
+                    val spec = javax.crypto.spec.PBEKeySpec(
+                        call.argument<String>("secret")!!.toCharArray(),
+                        android.util.Base64.decode(call.argument<String>("salt")!!, 0), 60000, 256)
+                    val h = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+                    runOnUiThread { result.success(android.util.Base64.encodeToString(h, android.util.Base64.NO_WRAP)) }
+                }
+                "barOn" -> result.success(BarService.instance != null)
+                "barSettings" -> {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    result.success(true)
+                }
+                "ccDone" -> { if (this is CcActivity) quietFinish(); result.success(true) }
                 "previewLock" -> { (application as RyokuApp).showLock(preview = true); result.success(true) }
                 else -> result.notImplemented()
             }
         }
     }
+
+    /**
+     * Wallpaper sized to cover the screen (plus parallax overscan) and no more:
+     * big sources are scaled down once with a proper filter, small ones are kept
+     * as they are. The engine then decodes it 1:1, never stretching a thumbnail.
+     */
+    private fun fitWall(path: String): String = try {
+        val m = resources.displayMetrics
+        val sw = minOf(m.widthPixels, m.heightPixels) * 1.12f
+        val sh = maxOf(m.widthPixels, m.heightPixels) * 1.12f
+        val b = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(path, b)
+        val cover = maxOf(sw / b.outWidth, sh / b.outHeight) // scale that just covers
+        if (b.outWidth <= 0 || cover >= 0.8f) path else {
+            var sample = 1
+            // power-of-two decode that still stays above cover size
+            while (b.outWidth / (sample * 2) >= sw && b.outHeight / (sample * 2) >= sh) sample *= 2
+            val src = android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            val k = maxOf(sw / src.width, sh / src.height)
+            val out = android.graphics.Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true)
+            filesDir.listFiles { f -> f.name.startsWith("fit-") }?.forEach { it.delete() }
+            val f = File(filesDir, "fit-${System.currentTimeMillis()}.jpg")
+            f.outputStream().use { out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 94, it) }
+            if (out !== src) out.recycle()
+            src.recycle()
+            f.absolutePath
+        }
+    } catch (_: Exception) { path }
 
     /** Pre-blurred copy of the wallpaper: down to 1/16, bilinear back up to 540px. */
     private fun blurWall(path: String): String? = try {
@@ -178,6 +223,8 @@ class MainActivity : FlutterActivity() {
     // Home pressed while already home: close the launcher sheet.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (::channel.isInitialized) channel.invokeMethod("home", null)
+        if (!::channel.isInitialized || this is CcActivity) return
+        val hide = intent.getStringArrayExtra("hide")
+        if (hide != null) channel.invokeMethod("hide", hide.toList()) else channel.invokeMethod("home", null)
     }
 }

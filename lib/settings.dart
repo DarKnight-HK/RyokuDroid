@@ -11,7 +11,13 @@ import 'theme.dart';
 
 enum ColorMode { wallpaper, ryoku, custom }
 
-enum ClockStyle { stacked, inline, minimal }
+enum ClockStyle { inline, stacked, bubble, outline, analog, words, kanji, minimal }
+
+/// Clock colour: auto (two-tone from the palette), or one flat palette colour.
+enum ClockTint { auto, light, accent, gold }
+
+/// Date under the clock.
+enum DateFmt { none, short, long, numeric, kanji }
 
 /// Lock screen widgets, drawn top-to-bottom in the user's order.
 const lockWidgetIds = ['seal', 'clock', 'date', 'battery', 'text', 'hint'];
@@ -31,6 +37,7 @@ class Cfg {
     this.clockStyle = ClockStyle.inline,
     this.clockScale = 1.0,
     this.clockY = 0.115,
+    this.lockClockY = 0.115,
     this.mark = '力',
     this.iconTint = 1.0,
     this.lock = false,
@@ -41,6 +48,19 @@ class Cfg {
     this.dockLabels = false,
     this.subjectRows = const [],
     this.blur,
+    this.clockTint = ClockTint.auto,
+    this.clockGlow = true,
+    this.widgetDepth = false,
+    this.textScale = 0.9,
+    this.barDay = true,
+    this.barNet = true,
+    this.barPct = true,
+    this.barSolid = false,
+    this.wallX = 0,
+    this.wallY = 0,
+    this.wallZoom = 1,
+    this.hour24 = true,
+    this.dateFmt = DateFmt.none,
   });
 
   final String? wall; // null = bundled wallpaper
@@ -53,6 +73,7 @@ class Cfg {
   final ClockStyle clockStyle;
   final double clockScale;
   final double clockY;
+  final double lockClockY; // the lock places its clock on its own
   final String mark;
   final double iconTint;
   final bool lock;
@@ -63,6 +84,16 @@ class Cfg {
   final bool dockLabels;
   final String? blur; // pre-blurred wallpaper for panel backdrops; null = bundled
   final List<double> subjectRows; // subject coverage per screen band, from the cutout
+  final ClockTint clockTint;
+  final bool clockGlow; // soft shadow + accent glow behind the digits
+  final bool widgetDepth; // lock widgets also sit behind the subject
+  final double textScale; // whole-app text size
+  final bool barDay, barNet, barPct; // status bar: weekday, network cluster, battery number
+  final bool barSolid; // home status bar on a solid strip instead of a fade
+  final double wallX, wallY; // crop focus, -1..1 like Alignment
+  final double wallZoom; // crop zoom, 1 = just covers
+  final bool hour24;
+  final DateFmt dateFmt; // date line under the clock, home and lock
 
   /// True when the subject would hide most of a clock at [y] (fraction of height).
   bool clockBuried(double y, double h) {
@@ -86,6 +117,7 @@ class Cfg {
     ClockStyle? clockStyle,
     double? clockScale,
     double? clockY,
+    double? lockClockY,
     String? mark,
     double? iconTint,
     bool? lock,
@@ -96,7 +128,33 @@ class Cfg {
     bool? dockLabels,
     List<double>? subjectRows,
     Object? blur = _keep,
+    ClockTint? clockTint,
+    bool? clockGlow,
+    bool? widgetDepth,
+    double? textScale,
+    bool? barDay,
+    bool? barNet,
+    bool? barPct,
+    bool? barSolid,
+    double? wallX,
+    double? wallY,
+    double? wallZoom,
+    bool? hour24,
+    DateFmt? dateFmt,
   }) => Cfg(
+    hour24: hour24 ?? this.hour24,
+    dateFmt: dateFmt ?? this.dateFmt,
+    wallX: wallX ?? this.wallX,
+    wallY: wallY ?? this.wallY,
+    wallZoom: wallZoom ?? this.wallZoom,
+    textScale: textScale ?? this.textScale,
+    barDay: barDay ?? this.barDay,
+    barNet: barNet ?? this.barNet,
+    barPct: barPct ?? this.barPct,
+    barSolid: barSolid ?? this.barSolid,
+    clockTint: clockTint ?? this.clockTint,
+    clockGlow: clockGlow ?? this.clockGlow,
+    widgetDepth: widgetDepth ?? this.widgetDepth,
     wall: wall == _keep ? this.wall : wall as String?,
     subject: subject == _keep ? this.subject : subject as String?,
     depth: depth ?? this.depth,
@@ -107,6 +165,7 @@ class Cfg {
     clockStyle: clockStyle ?? this.clockStyle,
     clockScale: clockScale ?? this.clockScale,
     clockY: clockY ?? this.clockY,
+    lockClockY: lockClockY ?? this.lockClockY,
     mark: mark ?? this.mark,
     iconTint: iconTint ?? this.iconTint,
     lock: lock ?? this.lock,
@@ -130,6 +189,7 @@ class Cfg {
     'clockStyle': clockStyle.name,
     'clockScale': clockScale,
     'clockY': clockY,
+    'lockClockY': lockClockY,
     'mark': mark,
     'iconTint': iconTint,
     'lock': lock,
@@ -140,6 +200,19 @@ class Cfg {
     'dockLabels': dockLabels,
     'subjectRows': subjectRows,
     'blur': blur,
+    'clockTint': clockTint.name,
+    'clockGlow': clockGlow,
+    'widgetDepth': widgetDepth,
+    'textScale': textScale,
+    'barDay': barDay,
+    'barNet': barNet,
+    'barPct': barPct,
+    'barSolid': barSolid,
+    'wallX': wallX,
+    'wallY': wallY,
+    'wallZoom': wallZoom,
+    'hour24': hour24,
+    'dateFmt': dateFmt.name,
   };
 
   factory Cfg.fromJson(Map<String, dynamic> m) {
@@ -156,6 +229,7 @@ class Cfg {
       clockStyle: ClockStyle.values.asNameMap()[m['clockStyle']] ?? d.clockStyle,
       clockScale: (m['clockScale'] as num?)?.toDouble() ?? d.clockScale,
       clockY: (m['clockY'] as num?)?.toDouble() ?? d.clockY,
+      lockClockY: (m['lockClockY'] as num?)?.toDouble() ?? (m['clockY'] as num?)?.toDouble() ?? d.lockClockY,
       mark: pick('mark', d.mark),
       iconTint: (m['iconTint'] as num?)?.toDouble() ?? d.iconTint,
       lock: pick('lock', d.lock),
@@ -166,6 +240,19 @@ class Cfg {
       dockLabels: pick('dockLabels', d.dockLabels),
       subjectRows: [for (final v in (m['subjectRows'] as List? ?? [])) (v as num).toDouble()],
       blur: m['blur'] as String?,
+      clockTint: ClockTint.values.asNameMap()[m['clockTint']] ?? d.clockTint,
+      clockGlow: pick('clockGlow', d.clockGlow),
+      widgetDepth: pick('widgetDepth', d.widgetDepth),
+      textScale: (m['textScale'] as num?)?.toDouble() ?? d.textScale,
+      barDay: pick('barDay', d.barDay),
+      barNet: pick('barNet', d.barNet),
+      barPct: pick('barPct', d.barPct),
+      barSolid: pick('barSolid', d.barSolid),
+      wallX: (m['wallX'] as num?)?.toDouble() ?? 0,
+      wallY: (m['wallY'] as num?)?.toDouble() ?? 0,
+      wallZoom: (m['wallZoom'] as num?)?.toDouble() ?? 1,
+      hour24: pick('hour24', d.hour24),
+      dateFmt: DateFmt.values.asNameMap()[m['dateFmt']] ?? d.dateFmt,
     );
   }
 }
@@ -179,6 +266,11 @@ double clockHeight(ClockStyle s, double scale) =>
       ClockStyle.stacked => 252.0,
       ClockStyle.inline => 90.0,
       ClockStyle.minimal => 84.0,
+      ClockStyle.bubble => 280.0,
+      ClockStyle.outline => 120.0,
+      ClockStyle.analog => 210.0,
+      ClockStyle.words => 200.0,
+      ClockStyle.kanji => 230.0,
     };
 
 class Store {
@@ -213,7 +305,8 @@ class Store {
   /// cutout (slower, may need the ML model download) as a second step.
   static Future<String?> applyWall(String path) async {
     PaintingBinding.instance.imageCache.clear();
-    await setWall(cfg.value.copy(wall: path, subject: null, subjectRows: const []));
+    path = await Native.fitWall(path);
+    await setWall(cfg.value.copy(wall: path, subject: null, subjectRows: const [], wallX: 0, wallY: 0, wallZoom: 1));
     try {
       final (subject, rows) = await Native.cutDepth(path);
       if (cfg.value.wall != path) return null; // user picked another meanwhile

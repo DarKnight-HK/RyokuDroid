@@ -3,13 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'cc_overlay.dart';
 import 'control.dart';
+import 'crop.dart';
+import 'edit.dart';
 import 'launcher.dart';
 import 'lock.dart';
 import 'native.dart';
 import 'settings.dart';
 import 'settings_page.dart';
 import 'theme.dart';
+import 'vault.dart';
+import 'walls.dart';
 import 'widgets.dart';
 
 /// No system status bar (ryoku draws its own); gesture navigation stays live
@@ -41,6 +46,12 @@ void main() async {
 }
 
 @pragma('vm:entry-point')
+void ccMain() async {
+  await _boot();
+  runApp(const Shell(child: CcOverlay()));
+}
+
+@pragma('vm:entry-point')
 void lockMain() async {
   await _boot();
   runApp(const Shell(child: LockScreen()));
@@ -69,6 +80,10 @@ class Shell extends StatelessWidget {
               selectionColor: c.pal.primary.withValues(alpha: 0.35),
             ),
             splashFactory: NoSplash.splashFactory,
+          ),
+          builder: (ctx, w) => MediaQuery(
+            data: MediaQuery.of(ctx).copyWith(textScaler: TextScaler.linear(c.textScale)),
+            child: w!,
           ),
           home: child,
         ),
@@ -137,6 +152,7 @@ class Home extends StatefulWidget {
 class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindingObserver {
   final battery = ValueNotifier<(int, bool)>((0, false));
   final net = ValueNotifier<(String, int)>(('none', 0));
+  final cell = ValueNotifier<(List<Sim>, List<String>)>((const [], const []));
   final page = ValueNotifier<double>(0); // fractional workspace position
   final pager = PageController();
   List<App> apps = [];
@@ -158,11 +174,23 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   bool _ccLive = false;
   int _dragDir = 0; // which panel the current home drag drives: -1 drawer, 1 control center
 
+  // edit mode: icons jiggle, drag to rearrange, clock movable. The wobble
+  // controller only runs while editing.
+  bool editing = false;
+  late final AnimationController wobble = AnimationController(vsync: this, duration: const Duration(milliseconds: 260))
+    ..value = 0.5;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Native.on('home', _homePressed);
+    Native.onHide = (pkgs) async {
+      final h = await Store.hidden();
+      await Store.setHidden({...h, ...pkgs}.toList());
+      _refresh();
+    };
+    Vault.load();
     pager.addListener(_onPage);
     Parallax.start();
     _refresh();
@@ -180,8 +208,10 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     pager.dispose();
     sheet.dispose();
     cc.dispose();
+    wobble.dispose();
     battery.dispose();
     net.dispose();
+    cell.dispose();
     page.dispose();
     super.dispose();
   }
@@ -190,6 +220,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
 
   /// Home key: close drawer, else go back to the main workspace.
   void _homePressed() {
+    if (editing) return _exitEdit();
     if (cc.value > 0) return closeCc();
     if (sheet.value > 0) return closeSheet();
     Navigator.of(context).popUntil((r) => r.isFirst);
@@ -218,9 +249,11 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   Future<void> _battery() async {
     final b = await Native.battery();
     final n = await Native.net();
+    final c = await Native.cell();
     if (!mounted) return;
     battery.value = b;
     net.value = n;
+    cell.value = c;
   }
 
   int _appsVersion = -1;
@@ -398,6 +431,102 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     }
   }
 
+  /// A vault gesture matched: ask for the secret, then show hidden apps.
+  Future<void> _openVault() async {
+    if (_vaultOpen) return;
+    _vaultOpen = true;
+    closeSheet(instant: true);
+    closeCc(instant: true);
+    if (await askSecret(context) && mounted) {
+      await Navigator.of(context).push(
+        PageRouteBuilder(
+          pageBuilder: (_, a, _) => FadeTransition(opacity: a, child: const VaultPage()),
+        ),
+      );
+    }
+    _vaultOpen = false;
+    _refresh();
+  }
+
+  bool _vaultOpen = false;
+
+  void _enterEdit() {
+    if (editing) return;
+    HapticFeedback.heavyImpact();
+    setState(() => editing = true);
+    wobble.repeat(reverse: true);
+  }
+
+  void _exitEdit() {
+    if (!editing) return;
+    wobble
+      ..stop()
+      ..value = 0.5;
+    setState(() => editing = false);
+  }
+
+  /// Move [pkg] into the dock (list 0) or workspace [list], before [before].
+  void _place(String pkg, {required int list, String? before}) {
+    if (list == 0 && !pinned.contains(pkg) && pinned.length >= 5) {
+      HapticFeedback.heavyImpact(); // dock is full
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      pinned.remove(pkg);
+      for (final w in ws) {
+        w.remove(pkg);
+      }
+      while (list > 0 && ws.length < list) {
+        ws.add([]);
+      }
+      final target = list == 0 ? pinned : ws[list - 1];
+      final i = before == null ? -1 : target.indexOf(before);
+      i < 0 ? target.add(pkg) : target.insert(i, pkg);
+    });
+    Store.setPins(pinned);
+    Store.setWorkspaces(ws);
+  }
+
+  Future<void> _addTo(int list) async {
+    final taken = {...pinned, for (final w in ws) ...w};
+    final a = await pickApp(context, [
+      for (final x in apps)
+        if (!hidden.contains(x.pkg) && !taken.contains(x.pkg)) x,
+    ]);
+    if (a != null) _place(a.pkg, list: list);
+  }
+
+  /// In edit mode an icon jiggles, drags, accepts drops and shows "−".
+  Widget _editable(App a, int list, int index, Widget child) {
+    final tile = Jiggle(
+      wobble: wobble,
+      index: index,
+      onRemove: () => list == 0 ? togglePin(a) : removeFromWorkspace(a),
+      child: child,
+    );
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (d) => d.data != a.pkg,
+      onAcceptWithDetails: (d) => _place(d.data, list: list, before: a.pkg),
+      builder: (_, cand, _) => LongPressDraggable<String>(
+        data: a.pkg,
+        delay: const Duration(milliseconds: 120),
+        hapticFeedbackOnStart: true,
+        feedback: Tinted(icon: a.icon, size: 58),
+        childWhenDragging: Opacity(opacity: 0.25, child: child),
+        child: AnimatedScale(scale: cand.isEmpty ? 1 : 0.82, duration: const Duration(milliseconds: 120), child: tile),
+      ),
+    );
+  }
+
+  void _push(Widget page) => Navigator.of(context)
+      .push(
+        PageRouteBuilder(
+          pageBuilder: (_, a, _) => FadeTransition(opacity: a, child: page),
+        ),
+      )
+      .then((_) => _refresh());
+
   void _openSettings() {
     HapticFeedback.heavyImpact();
     Navigator.of(context)
@@ -523,143 +652,160 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
         resizeToAvoidBottomInset: false,
         body: ValueListenableBuilder(
           valueListenable: Store.cfg,
-          builder: (context, cfg, _) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onVerticalDragStart: (_) => _dragDir = sheet.value > 0 ? -1 : (cc.value > 0 ? 1 : 0),
-            onVerticalDragUpdate: (d) {
-              if (_dragDir == 0 && d.delta.dy != 0) _dragDir = d.delta.dy < 0 ? -1 : 1;
-              _dragDir < 0 ? _drag(d.delta.dy) : _ccDrag(d.delta.dy);
-            },
-            onVerticalDragEnd: (d) {
-              final v = d.primaryVelocity ?? 0;
-              _dragDir < 0 ? _settle(v) : _ccSettle(v);
-              _dragDir = 0;
-            },
-            onLongPress: _openSettings,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: ValueListenableBuilder(
-                    valueListenable: page,
-                    // workspace slide: the wall drifts a little, like hyprland's slide
-                    builder: (_, pg, child) => Transform.translate(
-                      // total drift stays inside the 6% overscan, however many workspaces
-                      offset: Offset(pages > 1 ? -(pg / (pages - 1) - 0.5) * size.width * 0.05 : 0, 0),
-                      child: child,
-                    ),
-                    child: DepthScene(
-                      cfg: cfg,
-                      veil: anyPanel,
-                      middleInFront: cfg.clockBuried(
-                        cfg.clockY,
-                        clockHeight(cfg.clockStyle, cfg.clockScale) / size.height,
+          builder: (context, cfg, _) => VaultGestures(
+            onTrigger: _openVault,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: editing ? _exitEdit : null,
+              onVerticalDragStart: editing ? null : (_) => _dragDir = sheet.value > 0 ? -1 : (cc.value > 0 ? 1 : 0),
+              onVerticalDragUpdate: editing
+                  ? null
+                  : (d) {
+                      if (_dragDir == 0 && d.delta.dy != 0) _dragDir = d.delta.dy < 0 ? -1 : 1;
+                      _dragDir < 0 ? _drag(d.delta.dy) : _ccDrag(d.delta.dy);
+                    },
+              onVerticalDragEnd: editing
+                  ? null
+                  : (d) {
+                      final v = d.primaryVelocity ?? 0;
+                      _dragDir < 0 ? _settle(v) : _ccSettle(v);
+                      _dragDir = 0;
+                    },
+              onLongPress: _enterEdit,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: ValueListenableBuilder(
+                      valueListenable: page,
+                      // workspace slide: the wall drifts a little, like hyprland's slide
+                      builder: (_, pg, child) => Transform.translate(
+                        // total drift stays inside the 6% overscan, however many workspaces
+                        offset: Offset(pages > 1 ? -(pg / (pages - 1) - 0.5) * size.width * 0.05 : 0, 0),
+                        child: child,
                       ),
-                      middle: Stack(
-                        children: [
-                          Positioned(
-                            top: size.height * cfg.clockY,
-                            left: 0,
-                            right: 0,
-                            child: FadeTransition(
-                              opacity: hud,
-                              child: ValueListenableBuilder(
-                                valueListenable: page,
-                                builder: (_, pg, child) => Opacity(opacity: (1 - pg).clamp(0.0, 1.0), child: child),
-                                child: RepaintBoundary(
-                                  child: BigClock(style: cfg.clockStyle, scale: cfg.clockScale),
+                      child: DepthScene(
+                        cfg: cfg,
+                        veil: anyPanel,
+                        middleInFront: cfg.clockBuried(
+                          cfg.clockY,
+                          clockHeight(cfg.clockStyle, cfg.clockScale) / size.height,
+                        ),
+                        middle: Stack(
+                          children: [
+                            Positioned(
+                              top: size.height * cfg.clockY,
+                              left: 0,
+                              right: 0,
+                              child: FadeTransition(
+                                opacity: hud,
+                                child: ValueListenableBuilder(
+                                  valueListenable: page,
+                                  builder: (_, pg, child) => Opacity(opacity: (1 - pg).clamp(0.0, 1.0), child: child),
+                                  child: Shifted(
+                                    child: RepaintBoundary(
+                                      child: BigClock(style: cfg.clockStyle, scale: cfg.clockScale),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  // workspaces
+                  Positioned.fill(
+                    top: safeTop(context) + 18,
+                    bottom: 200,
+                    child: AnimatedBuilder(
+                      animation: anyPanel,
+                      builder: (_, child) => Offstage(offstage: anyPanel.value > 0, child: child),
+                      child: PageView.builder(
+                        controller: pager,
+                        itemCount: pages,
+                        itemBuilder: (_, i) => i == 0 ? const SizedBox.expand() : _workspace(i, cfg.pal),
+                      ),
+                    ),
+                  ),
+                  if (editing)
+                    ClockMover(
+                      top: size.height * cfg.clockY,
+                      height: clockHeight(cfg.clockStyle, cfg.clockScale),
+                      onDone: (y) => Store.set(cfg.copy(clockY: y)),
+                      onTap: () => clockSheet(context, lock: false),
+                    ),
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: SlideTransition(
+                      position: Tween(begin: Offset.zero, end: const Offset(0, -1.2)).animate(anyPanel),
+                      child: _topBar(),
+                    ),
+                  ),
+                  Positioned(
+                    left: 14,
+                    right: 14,
+                    bottom: MediaQuery.viewPaddingOf(context).bottom + 8, // clear of the gesture zone
+                    child: SlideTransition(
+                      position: Tween(begin: Offset.zero, end: const Offset(0, 1.3)).animate(anyPanel),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [_workspaceBar(pages, cfg.pal), const SizedBox(height: 8), _dock(cfg)],
+                      ),
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: AnimatedBuilder(
+                      animation: sheet,
+                      builder: (_, child) => IgnorePointer(
+                        ignoring: sheet.value < 0.5,
+                        // drawer is not built at all while closed: no grid, no icons decoded
+                        child: sheet.value == 0 ? const SizedBox.shrink() : child!,
+                      ),
+                      child: SlideTransition(
+                        position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(sheet),
+                        child: _Absorb(
+                          child: Launcher(
+                            key: launcherKey,
+                            apps: visible,
+                            frequent: _frequent(),
+                            onLaunch: (a) {
+                              _launch(a);
+                              closeSheet(instant: true);
+                            },
+                            onMenu: appMenu,
+                            onDrag: _drag,
+                            onDragEnd: _settle,
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                // workspaces
-                Positioned.fill(
-                  top: safeTop(context) + 18,
-                  bottom: 200,
-                  child: AnimatedBuilder(
-                    animation: anyPanel,
-                    builder: (_, child) => Offstage(offstage: anyPanel.value > 0, child: child),
-                    child: PageView.builder(
-                      controller: pager,
-                      itemCount: pages,
-                      itemBuilder: (_, i) => i == 0 ? const SizedBox.expand() : _workspace(i, cfg.pal),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: SlideTransition(
-                    position: Tween(begin: Offset.zero, end: const Offset(0, -1.2)).animate(anyPanel),
-                    child: _topBar(),
-                  ),
-                ),
-                Positioned(
-                  left: 14,
-                  right: 14,
-                  bottom: MediaQuery.viewPaddingOf(context).bottom + 8, // clear of the gesture zone
-                  child: SlideTransition(
-                    position: Tween(begin: Offset.zero, end: const Offset(0, 1.3)).animate(anyPanel),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [_workspaceBar(pages, cfg.pal), const SizedBox(height: 8), _dock(cfg)],
-                    ),
-                  ),
-                ),
-                Positioned.fill(
-                  child: AnimatedBuilder(
-                    animation: sheet,
-                    builder: (_, child) => IgnorePointer(
-                      ignoring: sheet.value < 0.5,
-                      // drawer is not built at all while closed: no grid, no icons decoded
-                      child: sheet.value == 0 ? const SizedBox.shrink() : child!,
-                    ),
-                    child: SlideTransition(
-                      position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(sheet),
-                      child: _Absorb(
-                        child: Launcher(
-                          key: launcherKey,
-                          apps: visible,
-                          frequent: _frequent(),
-                          onLaunch: (a) {
-                            _launch(a);
-                            closeSheet(instant: true);
-                          },
-                          onMenu: appMenu,
-                          onDrag: _drag,
-                          onDragEnd: _settle,
                         ),
                       ),
                     ),
                   ),
-                ),
-                // control center, built only while pulled
-                Positioned.fill(
-                  child: AnimatedBuilder(
-                    animation: cc,
-                    builder: (_, child) => IgnorePointer(
-                      ignoring: cc.value < 0.5,
-                      child: cc.value == 0 ? const SizedBox.shrink() : child!,
-                    ),
-                    child: SlideTransition(
-                      position: Tween(begin: const Offset(0, -1), end: Offset.zero).animate(cc),
-                      child: _Absorb(
-                        child: ControlCenter(
-                          key: ccKey,
-                          onDrag: (dy) => _ccDrag(dy),
-                          onDragEnd: _ccSettle,
-                          onClose: closeCc,
+                  // control center, built only while pulled
+                  Positioned.fill(
+                    child: AnimatedBuilder(
+                      animation: cc,
+                      builder: (_, child) => IgnorePointer(
+                        ignoring: cc.value < 0.5,
+                        child: cc.value == 0 ? const SizedBox.shrink() : child!,
+                      ),
+                      child: SlideTransition(
+                        position: Tween(begin: const Offset(0, -1), end: Offset.zero).animate(cc),
+                        child: _Absorb(
+                          child: ControlCenter(
+                            key: ccKey,
+                            onDrag: (dy) => _ccDrag(dy),
+                            onDragEnd: _ccSettle,
+                            onClose: closeCc,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -688,7 +834,11 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
             ],
           ),
           const SizedBox(height: 14),
-          if (list.isEmpty)
+          if (list.isEmpty && editing)
+            Expanded(
+              child: Center(child: AddSlot(size: 64, onTap: () => _addTo(i))),
+            )
+          else if (list.isEmpty)
             Expanded(
               child: Center(
                 child: Panel(
@@ -712,25 +862,16 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                 childAspectRatio: 0.82,
                 physics: const NeverScrollableScrollPhysics(),
                 children: [
-                  for (final a in list)
-                    GestureDetector(
-                      onTap: () => _launch(a),
-                      onLongPress: () => appMenu(a, onWorkspace: i),
-                      behavior: HitTestBehavior.opaque,
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Tinted(icon: a.icon, size: 48),
-                          const SizedBox(height: 6),
-                          Text(
-                            a.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: R.mono(10.5, color: p.fg),
+                  for (final (k, a) in list.indexed)
+                    editing
+                        ? Center(child: _editable(a, i, k, _gridIcon(a, p)))
+                        : GestureDetector(
+                            onTap: () => _launch(a),
+                            onLongPress: () => appMenu(a, onWorkspace: i),
+                            behavior: HitTestBehavior.opaque,
+                            child: _gridIcon(a, p),
                           ),
-                        ],
-                      ),
-                    ),
+                  if (editing && list.length < 16) Center(child: AddSlot(size: 48, onTap: () => _addTo(i))),
                 ],
               ),
             ),
@@ -738,6 +879,21 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
       ),
     );
   }
+
+  Widget _gridIcon(App a, Pal p) => Column(
+    mainAxisAlignment: MainAxisAlignment.center,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Tinted(icon: a.icon, size: 48),
+      const SizedBox(height: 6),
+      Text(
+        a.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: R.mono(10.5, color: p.fg),
+      ),
+    ],
+  );
 
   /// Most-launched visible apps; falls back to recents until counts exist.
   List<App> _frequent() {
@@ -753,11 +909,12 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   /// capsule for network + battery on the right, and the middle kept free:
   /// the camera hole and XOS's island pills live there.
   Widget _topBar() {
-    final p = Store.cfg.value.pal;
+    final cfg = Store.cfg.value;
+    final p = cfg.pal;
     final hole = topCutout(context);
     final w = MediaQuery.sizeOf(context).width;
     final barH = (hole?.bottom ?? 24) + 14;
-    final gap = hole == null ? 0.0 : hole.width + 120; // room for the island pill to grow
+    final gap = hole == null ? 0.0 : hole.width + 70; // room for the island pill to grow
     final side = (w - gap) / 2 - 18;
     TextStyle t(double s, {Color? c, FontWeight wt = FontWeight.w700}) => R
         .mono(s, color: c ?? p.fg, w: wt, track: 0.5)
@@ -766,11 +923,14 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
       height: barH,
       padding: const EdgeInsets.symmetric(horizontal: 18),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [p.bg.withValues(alpha: 0.55), p.bg.withValues(alpha: 0)],
-        ),
+        color: cfg.barSolid ? p.bg.withValues(alpha: 0.85) : null,
+        gradient: cfg.barSolid
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [p.bg.withValues(alpha: 0.55), p.bg.withValues(alpha: 0)],
+              ),
       ),
       alignment: Alignment.center,
       child: Row(
@@ -782,17 +942,20 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               builder: (_, n, _) => Row(
                 children: [
                   Text('${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}', style: t(14)),
-                  const SizedBox(width: 8),
-                  Container(width: 3, height: 3, color: p.primary),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      '${weekdayEn[n.weekday - 1]} ${n.day}',
-                      overflow: TextOverflow.clip,
-                      softWrap: false,
-                      style: t(11, c: p.fg.withValues(alpha: 0.7), wt: FontWeight.w400),
+                  if (cfg.barDay) ...[
+                    const SizedBox(width: 8),
+                    Container(width: 3, height: 3, color: p.primary),
+                    const SizedBox(width: 8),
+                  ],
+                  if (cfg.barDay)
+                    Flexible(
+                      child: Text(
+                        '${weekdayEn[n.weekday - 1]} ${n.day}',
+                        overflow: TextOverflow.clip,
+                        softWrap: false,
+                        style: t(11, c: p.fg.withValues(alpha: 0.7), wt: FontWeight.w400),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
@@ -802,38 +965,46 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
             width: side,
             child: Align(
               alignment: Alignment.centerRight,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: p.bg.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(99),
-                  border: Border.all(color: p.fg.withValues(alpha: 0.10)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    ValueListenableBuilder(
-                      valueListenable: net,
-                      builder: (_, n, _) => NetMeter(kind: n.$1, level: n.$2),
-                    ),
-                    Container(
-                      width: 1,
-                      height: 10,
-                      margin: const EdgeInsets.symmetric(horizontal: 8),
-                      color: p.fg.withValues(alpha: 0.2),
-                    ),
-                    ValueListenableBuilder(
-                      valueListenable: battery,
-                      builder: (_, b, _) => Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _BatteryGlyph(level: b.$1, charging: b.$2, pal: p),
-                          const SizedBox(width: 5),
-                          Text('${b.$1}', style: t(11)),
-                        ],
+              // two SIMs + wifi + battery can outgrow the side: shrink, never clip
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: p.bg.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(99),
+                    border: Border.all(color: p.fg.withValues(alpha: 0.10)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (cfg.barNet)
+                        ValueListenableBuilder(
+                          valueListenable: cell,
+                          builder: (_, c, _) => ValueListenableBuilder(
+                            valueListenable: net,
+                            builder: (_, n, _) => CellMeter(sims: c.$1, ims: c.$2, wifi: n.$1 == 'wifi'),
+                          ),
+                        ),
+                      if (cfg.barNet)
+                        Container(
+                          width: 1,
+                          height: 10,
+                          margin: const EdgeInsets.symmetric(horizontal: 8),
+                          color: p.fg.withValues(alpha: 0.2),
+                        ),
+                      ValueListenableBuilder(
+                        valueListenable: battery,
+                        builder: (_, b, _) => Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _BatteryGlyph(level: b.$1, charging: b.$2, pal: p),
+                            if (cfg.barPct) ...[const SizedBox(width: 5), Text('${b.$1}', style: t(11))],
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -853,23 +1024,35 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
           builder: (_, pg, _) => Row(
             children: [
               for (var i = 0; i < pages; i++)
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () =>
-                      pager.animateToPage(i, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic),
-                  child: Container(
-                    width: 20,
-                    height: 18,
-                    margin: const EdgeInsets.symmetric(horizontal: 2),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: p.primary.withValues(alpha: pg.round() == i ? R.selectedFill : 0),
-                      border: Border.all(color: pg.round() == i ? p.primary : p.muted.withValues(alpha: 0.3)),
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                    child: Text(
-                      '${i + 1}',
-                      style: R.mono(10, color: pg.round() == i ? p.fg : p.muted, w: FontWeight.w700),
+                DragTarget<String>(
+                  // drop an icon on a page number to move it there
+                  onWillAcceptWithDetails: (_) => i > 0,
+                  onAcceptWithDetails: (d) {
+                    _place(d.data, list: i);
+                    pager.animateToPage(i, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic);
+                  },
+                  builder: (_, cand, _) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () =>
+                        pager.animateToPage(i, duration: const Duration(milliseconds: 300), curve: Curves.easeOutCubic),
+                    child: AnimatedScale(
+                      scale: cand.isEmpty ? 1 : 1.5,
+                      duration: const Duration(milliseconds: 120),
+                      child: Container(
+                        width: 20,
+                        height: 18,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: p.primary.withValues(alpha: pg.round() == i ? R.selectedFill : 0),
+                          border: Border.all(color: pg.round() == i ? p.primary : p.muted.withValues(alpha: 0.3)),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                        child: Text(
+                          '${i + 1}',
+                          style: R.mono(10, color: pg.round() == i ? p.fg : p.muted, w: FontWeight.w700),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -901,51 +1084,69 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              for (final a in pins)
-                GestureDetector(
-                  onTap: () => _launch(a),
-                  onLongPress: () => appMenu(a),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Tinted(icon: a.icon, size: 48),
-                      if (cfg.dockLabels) ...[
-                        const SizedBox(height: 4),
-                        SizedBox(
-                          width: 58,
-                          child: Text(
-                            a.label.toLowerCase(),
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: R.mono(9, color: p.muted),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              if (pins.isEmpty) Text('long-press an app → pin to dock', style: R.mono(10, color: p.muted)),
+              for (final (k, a) in pins.indexed) _dockIcon(a, k, cfg),
+              if (editing && pins.length < 5) AddSlot(size: 48, onTap: () => _addTo(0)),
+              if (pins.isEmpty && !editing) Text('long-press an app → pin to dock', style: R.mono(10, color: p.muted)),
             ],
           ),
-          // whole strip is a big tap target for the drawer
-          GestureDetector(
-            onTap: openSheet,
-            behavior: HitTestBehavior.opaque,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 10, bottom: 4),
+          if (editing)
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  Text('起動', style: R.jp(11, color: p.primary)),
-                  const SizedBox(width: 8),
-                  Text('APPS · SWIPE UP', style: R.eyebrow(p.muted, 0.9)),
+                  EditTool(glyph: '壁', label: 'wallpaper', onTap: () => _push(const WallsPage())),
+                  EditTool(glyph: '切', label: 'crop', onTap: () => _push(const CropPage())),
+                  EditTool(glyph: '錠', label: 'lock', onTap: () => _push(const LockScreen(editing: true))),
+                  EditTool(glyph: '設', label: 'settings', onTap: _openSettings),
+                  EditTool(glyph: '完', label: 'done', strong: true, onTap: _exitEdit),
                 ],
               ),
+            )
+          else
+            // whole strip is a big tap target for the drawer
+            GestureDetector(
+              onTap: openSheet,
+              behavior: HitTestBehavior.opaque,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 10, bottom: 4),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text('起動', style: R.jp(11, color: p.primary)),
+                    const SizedBox(width: 8),
+                    Text('APPS · SWIPE UP', style: R.eyebrow(p.muted, 0.9)),
+                  ],
+                ),
+              ),
             ),
-          ),
         ],
       ),
     );
+  }
+
+  Widget _dockIcon(App a, int k, Cfg cfg) {
+    final p = cfg.pal;
+    final visual = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Tinted(icon: a.icon, size: 48),
+        if (cfg.dockLabels) ...[
+          const SizedBox(height: 4),
+          SizedBox(
+            width: 58,
+            child: Text(
+              a.label.toLowerCase(),
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: R.mono(9, color: p.muted),
+            ),
+          ),
+        ],
+      ],
+    );
+    if (editing) return _editable(a, 0, k, visual);
+    return GestureDetector(onTap: () => _launch(a), onLongPress: () => appMenu(a), child: visual);
   }
 }
