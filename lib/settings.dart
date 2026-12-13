@@ -2,9 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'native.dart';
 import 'theme.dart';
 
 enum ColorMode { wallpaper, ryoku, custom }
@@ -38,6 +40,7 @@ class Cfg {
     this.lockDepth = true,
     this.dockLabels = false,
     this.subjectRows = const [],
+    this.blur,
   });
 
   final String? wall; // null = bundled wallpaper
@@ -58,6 +61,7 @@ class Cfg {
   final ClockStyle lockClockStyle;
   final bool lockDepth;
   final bool dockLabels;
+  final String? blur; // pre-blurred wallpaper for panel backdrops; null = bundled
   final List<double> subjectRows; // subject coverage per screen band, from the cutout
 
   /// True when the subject would hide most of a clock at [y] (fraction of height).
@@ -91,6 +95,7 @@ class Cfg {
     bool? lockDepth,
     bool? dockLabels,
     List<double>? subjectRows,
+    Object? blur = _keep,
   }) => Cfg(
     wall: wall == _keep ? this.wall : wall as String?,
     subject: subject == _keep ? this.subject : subject as String?,
@@ -111,6 +116,7 @@ class Cfg {
     lockDepth: lockDepth ?? this.lockDepth,
     dockLabels: dockLabels ?? this.dockLabels,
     subjectRows: subjectRows ?? this.subjectRows,
+    blur: blur == _keep ? this.blur : blur as String?,
   );
 
   Map<String, dynamic> toJson() => {
@@ -133,6 +139,7 @@ class Cfg {
     'lockDepth': lockDepth,
     'dockLabels': dockLabels,
     'subjectRows': subjectRows,
+    'blur': blur,
   };
 
   factory Cfg.fromJson(Map<String, dynamic> m) {
@@ -158,6 +165,7 @@ class Cfg {
       lockDepth: pick('lockDepth', d.lockDepth),
       dockLabels: pick('dockLabels', d.dockLabels),
       subjectRows: [for (final v in (m['subjectRows'] as List? ?? [])) (v as num).toDouble()],
+      blur: m['blur'] as String?,
     );
   }
 }
@@ -195,6 +203,28 @@ class Store {
     await _p!.setString('cfg', jsonEncode(c.toJson()));
   }
 
+  /// Store a new wallpaper: palette, and a pre-blurred copy for panel backdrops.
+  static Future<void> setWall(Cfg c) async {
+    final blur = c.wall == null ? null : await Native.blur(c.wall!);
+    await set(c.copy(blur: blur), recolor: true);
+  }
+
+  /// Full wallpaper pipeline: palette + blurred backdrop now, then the depth
+  /// cutout (slower, may need the ML model download) as a second step.
+  static Future<String?> applyWall(String path) async {
+    PaintingBinding.instance.imageCache.clear();
+    await setWall(cfg.value.copy(wall: path, subject: null, subjectRows: const []));
+    try {
+      final (subject, rows) = await Native.cutDepth(path);
+      if (cfg.value.wall != path) return null; // user picked another meanwhile
+      PaintingBinding.instance.imageCache.clear();
+      await set(cfg.value.copy(subject: subject, subjectRows: rows, depth: true));
+      return null;
+    } catch (e) {
+      return '$e';
+    }
+  }
+
   static Future<Pal> resolvePal(Cfg c) async {
     switch (c.colorMode) {
       case ColorMode.ryoku:
@@ -228,6 +258,21 @@ class Store {
 
   static Future<void> setWorkspaces(List<List<String>> v) async =>
       (_p ??= await SharedPreferences.getInstance()).setString('ws', jsonEncode(v));
+
+  /// Launch counts per package, for the drawer's frequent strip.
+  static Future<Map<String, int>> freq() async {
+    _p ??= await SharedPreferences.getInstance();
+    final raw = _p!.getString('freq');
+    if (raw == null) return {};
+    try {
+      return (jsonDecode(raw) as Map).map((k, v) => MapEntry(k as String, v as int));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> setFreq(Map<String, int> v) async =>
+      (_p ??= await SharedPreferences.getInstance()).setString('freq', jsonEncode(v));
 
   static Future<List<String>> recents() async {
     _p ??= await SharedPreferences.getInstance();

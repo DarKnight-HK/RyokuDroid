@@ -5,26 +5,55 @@ import 'native.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// App drawer built for a thumb:
-///  - recents row at the top, grid of icon + label (big targets, labels visible)
-///  - A–Z scrubber on the right edge: drag to jump, haptic per letter
-///  - search field at the bottom, keyboard only when the user taps it
-///  - pull down from the top of the grid to close (the sheet follows the finger)
+/// Drawer categories, from ApplicationInfo.category (no permission, no guessing).
+class Cat {
+  const Cat(this.name, this.jp, this.ids);
+  final String name, jp;
+  final Set<int> ids;
+}
+
+const cats = [
+  Cat('all', '全', {}),
+  Cat('social', '話', {4}),
+  Cat('media', '映', {1, 2, 3}),
+  Cat('games', '遊', {0}),
+  Cat('tools', '具', {5, 6, 7, 8}),
+  Cat('other', '他', {-1}),
+];
+
+/// Things search can run besides apps.
+const _actions = <(String, String, String)>[
+  ('wifi', 'internet', '󰖩'),
+  ('bluetooth', 'bluetooth', '󰂯'),
+  ('hotspot', 'hotspot', '󰀂'),
+  ('location', 'location', '󰍎'),
+  ('sound', 'volume', '󰕾'),
+  ('display', 'display', '󰃟'),
+  ('battery', 'battery', '󰁹'),
+  ('settings', 'settings', '󰒓'),
+];
+
+/// The ryoku drawer:
+///  - category pages you swipe sideways, like workspaces
+///  - a frequent strip of the apps you actually open
+///  - single-column rows: labels first, easy to scan
+///  - letter strip along the bottom edge: slide the thumb, list follows live
+///  - rofi search at the bottom that also runs system actions
 class Launcher extends StatefulWidget {
   const Launcher({
     super.key,
     required this.apps,
-    required this.recents,
+    required this.frequent,
     required this.onLaunch,
     required this.onMenu,
     required this.onDrag,
     required this.onDragEnd,
   });
   final List<App> apps;
-  final List<App> recents;
+  final List<App> frequent;
   final void Function(App) onLaunch;
   final void Function(App) onMenu;
-  final void Function(double dy) onDrag; // pixels, positive = downward
+  final void Function(double dy) onDrag;
   final void Function(double velocity) onDragEnd;
 
   @override
@@ -32,32 +61,46 @@ class Launcher extends StatefulWidget {
 }
 
 class LauncherState extends State<Launcher> {
-  static const cols = 4;
-  static const rowH = 92.0;
+  static const rowH = 58.0;
 
   final ctrl = TextEditingController();
   final node = FocusNode();
-  final scroll = ScrollController();
+  final pages = PageController();
+  final scrolls = <int, ScrollController>{};
+  int cat = 0;
   String q = '';
-  String? scrubLetter;
+  String? scrub;
   bool _pulling = false;
+
+  ScrollController _scroll(int i) => scrolls.putIfAbsent(i, ScrollController.new);
 
   void reset() {
     ctrl.clear();
     node.unfocus();
-    if (q.isNotEmpty) setState(() => q = '');
-    if (scroll.hasClients) scroll.jumpTo(0);
+    if (q.isNotEmpty || cat != 0 || scrub != null) {
+      setState(() {
+        q = '';
+        scrub = null;
+        cat = 0;
+      });
+    }
+    if (pages.hasClients) pages.jumpToPage(0);
+    for (final c in scrolls.values) {
+      if (c.hasClients) c.jumpTo(0);
+    }
   }
 
   @override
   void dispose() {
     ctrl.dispose();
     node.dispose();
-    scroll.dispose();
+    pages.dispose();
+    for (final c in scrolls.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
-  /// subsequence fuzzy score; prefix and word-start hits rank highest.
   static int score(String text, String q) {
     final t = text.toLowerCase();
     if (t.startsWith(q)) return 1000 - t.length;
@@ -73,36 +116,39 @@ class LauncherState extends State<Launcher> {
     return s;
   }
 
-  List<App> get results {
-    if (q.isEmpty) return widget.apps;
-    final scored = <(App, int)>[
-      for (final a in widget.apps)
-        if (score(a.label, q) case final s when s > 0) (a, s),
-    ];
-    scored.sort((a, b) => b.$2.compareTo(a.$2));
-    return [for (final e in scored) e.$1];
-  }
+  List<App> _inCat(int i) => i == 0
+      ? widget.apps
+      : [
+          for (final a in widget.apps)
+            if (cats[i].ids.contains(a.cat)) a,
+        ];
+
+  List<int> get _visibleCats => [
+    for (var i = 0; i < cats.length; i++)
+      if (i == 0 || _inCat(i).isNotEmpty) i,
+  ];
 
   String _letter(App a) {
     final c = a.label.isEmpty ? '#' : a.label[0].toUpperCase();
     return RegExp(r'[A-Z]').hasMatch(c) ? c : '#';
   }
 
-  void _scrubTo(double y, double height, List<String> letters, List<App> list) {
-    final i = (y / height * letters.length).floor().clamp(0, letters.length - 1);
+  void _scrubTo(double x, double width, List<String> letters, List<App> list, int page) {
+    final i = (x / width * letters.length).floor().clamp(0, letters.length - 1);
     final l = letters[i];
-    if (l == scrubLetter) return;
+    if (l == scrub) return;
     HapticFeedback.selectionClick();
-    setState(() => scrubLetter = l);
+    setState(() => scrub = l);
     final idx = list.indexWhere((a) => _letter(a) == l);
-    if (idx >= 0 && scroll.hasClients) {
-      final off = (idx ~/ cols) * rowH + (widget.recents.isEmpty ? 0 : 0);
-      scroll.jumpTo(off.clamp(0, scroll.position.maxScrollExtent));
-    }
+    final sc = _scroll(page);
+    final freqH = page == 0 && widget.frequent.isNotEmpty ? _freqH : 0.0;
+    if (idx >= 0 && sc.hasClients) sc.jumpTo((freqH + idx * rowH).clamp(0, sc.position.maxScrollExtent));
   }
 
-  /// Pull-to-close: overscroll at the top drags the whole sheet down.
+  static const _freqH = 112.0;
+
   bool _onScroll(ScrollNotification n) {
+    if (n.metrics.axis != Axis.vertical) return false;
     if (n is OverscrollNotification && n.overscroll < 0 && n.dragDetails != null) {
       _pulling = true;
       widget.onDrag(-n.overscroll);
@@ -120,184 +166,335 @@ class LauncherState extends State<Launcher> {
     final p = Pal.of(context);
     final pad = MediaQuery.paddingOf(context);
     final kb = MediaQuery.viewInsetsOf(context).bottom;
-    final list = results;
-    final letters = <String>[];
-    if (q.isEmpty) {
-      for (final a in list) {
-        final l = _letter(a);
-        if (letters.isEmpty || letters.last != l) letters.add(l);
-      }
-    }
+    final vis = _visibleCats;
+    final searching = q.isNotEmpty;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(10, safeTop(context) + 4, 4, (kb > 0 ? kb : pad.bottom) + 14),
+      padding: EdgeInsets.fromLTRB(12, safeTop(context) + 4, 12, (kb > 0 ? kb : pad.bottom) + 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // grab handle + header: also draggable to close
+          // header + category tabs; dragging here closes
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onVerticalDragUpdate: (d) => widget.onDrag(d.delta.dy),
             onVerticalDragEnd: (d) => widget.onDragEnd(d.primaryVelocity ?? 0),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(4, 4, 10, 12),
+              padding: const EdgeInsets.only(bottom: 10),
               child: Column(
                 children: [
                   Container(width: 36, height: 3, color: p.muted.withValues(alpha: 0.5)),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Eyebrow('apps · ${list.length}'),
-                      const Spacer(),
-                      if (scrubLetter != null)
-                        Text(
-                          scrubLetter!,
-                          style: R.mono(12, color: p.primary, w: FontWeight.w700),
-                        ),
-                    ],
-                  ),
+                  if (searching)
+                    Row(children: [Eyebrow('search · $q')])
+                  else
+                    SizedBox(
+                      height: 34,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          for (final i in vis)
+                            GestureDetector(
+                              onTap: () => pages.animateToPage(
+                                vis.indexOf(i),
+                                duration: const Duration(milliseconds: 260),
+                                curve: Curves.easeOutCubic,
+                              ),
+                              child: Container(
+                                margin: const EdgeInsets.only(right: 6),
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: p.primary.withValues(alpha: cat == i ? R.selectedFill : 0.04),
+                                  border: Border.all(color: cat == i ? p.primary : p.muted.withValues(alpha: 0.25)),
+                                  borderRadius: BorderRadius.circular(R.radius - 2),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Text(cats[i].jp, style: R.jp(12, color: cat == i ? p.primary : p.muted)),
+                                    const SizedBox(width: 7),
+                                    Text(cats[i].name.toUpperCase(), style: R.eyebrow(cat == i ? p.fg : p.muted, 0.9)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
           ),
-          if (q.isEmpty && widget.recents.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 10, 8),
-              child: Panel(
-                alpha: 0.4,
-                padding: const EdgeInsets.fromLTRB(4, 10, 4, 6),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 8, bottom: 6),
-                      child: Text('RECENT · 最近', style: R.eyebrow(p.muted).copyWith(fontFamilyFallback: const ['Jp'])),
+          Expanded(
+            child: NotificationListener<ScrollNotification>(
+              onNotification: _onScroll,
+              child: searching
+                  ? _results(p)
+                  : PageView.builder(
+                      controller: pages,
+                      itemCount: vis.length,
+                      onPageChanged: (i) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          cat = vis[i];
+                          scrub = null;
+                        });
+                      },
+                      itemBuilder: (_, i) => _page(p, vis[i]),
                     ),
-                    Row(
-                      children: [
-                        for (final a in widget.recents.take(cols))
-                          Expanded(
-                            child: _Tile(app: a, onTap: () => widget.onLaunch(a), onLong: () => widget.onMenu(a)),
-                          ),
-                        for (var i = widget.recents.length; i < cols; i++) const Expanded(child: SizedBox()),
-                      ],
-                    ),
-                  ],
-                ),
+            ),
+          ),
+          if (!searching) _letterStrip(p),
+          const SizedBox(height: 8),
+          _search(p),
+        ],
+      ),
+    );
+  }
+
+  Widget _page(Pal p, int i) {
+    final list = _inCat(i);
+    final showFreq = i == 0 && widget.frequent.isNotEmpty;
+    return Stack(
+      children: [
+        ListView.builder(
+          controller: _scroll(i),
+          physics: const ClampingScrollPhysics(),
+          padding: EdgeInsets.zero,
+          itemCount: list.length + (showFreq ? 1 : 0),
+          itemBuilder: (_, k) {
+            if (showFreq && k == 0) return _frequent(p);
+            final a = list[k - (showFreq ? 1 : 0)];
+            return _Row(app: a, onTap: () => widget.onLaunch(a), onLong: () => widget.onMenu(a));
+          },
+        ),
+        // big letter while scrubbing
+        if (scrub != null && cat == i)
+          Center(
+            child: Panel(
+              alpha: 0.85,
+              padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
+              child: Text(
+                scrub!,
+                style: R.mono(44, color: p.primary, w: FontWeight.w700),
               ),
             ),
-          ],
-          Expanded(
-            child: Row(
-              children: [
-                Expanded(
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: _onScroll,
-                    child: GridView.builder(
-                      controller: scroll,
-                      physics: const ClampingScrollPhysics(),
-                      padding: const EdgeInsets.only(bottom: 8),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: cols,
-                        mainAxisExtent: rowH,
-                      ),
-                      itemCount: list.length,
-                      itemBuilder: (_, i) => _Tile(
-                        app: list[i],
-                        cursor: i == 0 && q.isNotEmpty,
-                        onTap: () => widget.onLaunch(list[i]),
-                        onLong: () => widget.onMenu(list[i]),
-                      ),
-                    ),
-                  ),
-                ),
-                // A–Z scrubber: a 28px column the thumb can drag down
-                if (letters.length > 1)
-                  LayoutBuilder(
-                    builder: (_, box) => GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onVerticalDragStart: (d) => _scrubTo(d.localPosition.dy, box.maxHeight, letters, list),
-                      onVerticalDragUpdate: (d) => _scrubTo(d.localPosition.dy, box.maxHeight, letters, list),
-                      onTapDown: (d) => _scrubTo(d.localPosition.dy, box.maxHeight, letters, list),
-                      onVerticalDragEnd: (_) => setState(() => scrubLetter = null),
-                      onTapUp: (_) => setState(() => scrubLetter = null),
-                      child: SizedBox(
-                        width: 28,
+          ),
+      ],
+    );
+  }
+
+  Widget _frequent(Pal p) {
+    return SizedBox(
+      height: _freqH,
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: Panel(
+          alpha: 0.45,
+          padding: const EdgeInsets.fromLTRB(6, 10, 6, 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 8, bottom: 8),
+                child: Text('FREQUENT · 常用', style: R.eyebrow(p.muted).copyWith(fontFamilyFallback: const ['Jp'])),
+              ),
+              Row(
+                children: [
+                  for (final a in widget.frequent.take(5))
+                    Expanded(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => widget.onLaunch(a),
+                        onLongPress: () => widget.onMenu(a),
                         child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
-                            for (final l in letters)
-                              Text(
-                                l,
-                                style: R.mono(
-                                  l == scrubLetter ? 13 : 9.5,
-                                  color: l == scrubLetter ? p.primary : p.muted,
-                                  w: FontWeight.w700,
-                                ),
-                              ),
+                            Tinted(icon: a.icon, size: 40),
+                            const SizedBox(height: 4),
+                            Text(
+                              a.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: R.mono(10, color: p.fg.withValues(alpha: 0.85)),
+                            ),
                           ],
                         ),
                       ),
                     ),
-                  ),
-              ],
-            ),
+                  for (var i = widget.frequent.length; i < 5; i++) const Expanded(child: SizedBox()),
+                ],
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
-          // search sits in the thumb zone; keyboard only on tap
-          Padding(
-            padding: const EdgeInsets.only(left: 4, right: 10),
-            child: Panel(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+        ),
+      ),
+    );
+  }
+
+  Widget _results(Pal p) {
+    final acts = [
+      for (final a in _actions)
+        if (a.$1.startsWith(q)) a,
+    ];
+    final scored = <(App, int)>[
+      for (final a in widget.apps)
+        if (score(a.label, q) case final s when s > 0) (a, s),
+    ]..sort((a, b) => b.$2.compareTo(a.$2));
+    final list = [for (final e in scored) e.$1];
+    return ListView(
+      padding: EdgeInsets.zero,
+      physics: const ClampingScrollPhysics(),
+      children: [
+        for (var i = 0; i < list.length; i++)
+          _Row(
+            app: list[i],
+            cursor: i == 0,
+            onTap: () => widget.onLaunch(list[i]),
+            onLong: () => widget.onMenu(list[i]),
+          ),
+        for (final a in acts)
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              Native.panel(a.$2);
+              reset();
+            },
+            child: SizedBox(
+              height: rowH,
               child: Row(
                 children: [
-                  Text(
-                    '›',
-                    style: R.mono(20, color: p.primary, w: FontWeight.w700),
+                  SizedBox(
+                    width: 48,
+                    child: Center(
+                      child: Text(a.$3, style: R.mono(20, color: p.primary)),
+                    ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: TextField(
-                      controller: ctrl,
-                      focusNode: node,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      style: R.mono(15, color: p.fg),
-                      cursorColor: p.primary,
-                      textInputAction: TextInputAction.go,
-                      decoration: InputDecoration(
-                        border: InputBorder.none,
-                        hintText: 'search apps',
-                        hintStyle: R.mono(15, color: p.muted.withValues(alpha: 0.6)),
-                      ),
-                      onChanged: (v) => setState(() => q = v.trim().toLowerCase()),
-                      onSubmitted: (_) {
-                        if (list.isNotEmpty) widget.onLaunch(list.first);
-                      },
-                    ),
+                    child: Text(a.$1, style: R.mono(15, color: p.fg)),
                   ),
-                  if (q.isNotEmpty)
-                    GestureDetector(
-                      onTap: () {
-                        ctrl.clear();
-                        setState(() => q = '');
-                      },
-                      child: Text('✕', style: R.mono(14, color: p.muted)),
-                    )
-                  else
-                    Text('検索', style: R.jp(12, color: p.muted)),
+                  Text('ACTION', style: R.eyebrow(p.muted, 0.85)),
+                  const SizedBox(width: 8),
                 ],
               ),
             ),
           ),
+        if (list.isEmpty && acts.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 40),
+            child: Center(
+              child: Text('no match for "$q"', style: R.mono(12, color: p.muted)),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// A–Z along the bottom edge: the thumb slides sideways, the list follows.
+  Widget _letterStrip(Pal p) {
+    final list = _inCat(cat);
+    final letters = <String>[];
+    for (final a in list) {
+      final l = _letter(a);
+      if (letters.isEmpty || letters.last != l) letters.add(l);
+    }
+    if (letters.length < 2) return const SizedBox.shrink();
+    final page = cat;
+    return LayoutBuilder(
+      builder: (_, box) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onHorizontalDragStart: (d) => _scrubTo(d.localPosition.dx, box.maxWidth, letters, list, page),
+        onHorizontalDragUpdate: (d) => _scrubTo(d.localPosition.dx, box.maxWidth, letters, list, page),
+        onTapDown: (d) => _scrubTo(d.localPosition.dx, box.maxWidth, letters, list, page),
+        onHorizontalDragEnd: (_) => setState(() => scrub = null),
+        onTapUp: (_) => Future.delayed(const Duration(milliseconds: 250), () {
+          if (mounted) setState(() => scrub = null);
+        }),
+        child: Container(
+          height: 38,
+          margin: const EdgeInsets.only(top: 8),
+          decoration: BoxDecoration(
+            color: p.bg.withValues(alpha: 0.45),
+            borderRadius: BorderRadius.circular(R.radius),
+            border: Border.all(color: p.muted.withValues(alpha: 0.18)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              for (final l in letters)
+                Text(
+                  l,
+                  style: R.mono(l == scrub ? 14 : 10, color: l == scrub ? p.primary : p.muted, w: FontWeight.w700),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _search(Pal p) {
+    return Panel(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      child: Row(
+        children: [
+          Text(
+            '›',
+            style: R.mono(20, color: p.primary, w: FontWeight.w700),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: ctrl,
+              focusNode: node,
+              autocorrect: false,
+              enableSuggestions: false,
+              style: R.mono(15, color: p.fg),
+              cursorColor: p.primary,
+              textInputAction: TextInputAction.go,
+              decoration: InputDecoration(
+                border: InputBorder.none,
+                hintText: 'apps, wifi, settings…',
+                hintStyle: R.mono(14, color: p.muted.withValues(alpha: 0.6)),
+              ),
+              onChanged: (v) => setState(() => q = v.trim().toLowerCase()),
+              onSubmitted: (_) {
+                App? best;
+                var bestScore = 0;
+                for (final a in widget.apps) {
+                  final s = score(a.label, q);
+                  if (s > bestScore) (best, bestScore) = (a, s);
+                }
+                if (best != null) {
+                  widget.onLaunch(best);
+                } else {
+                  final act = _actions.where((a) => a.$1.startsWith(q)).firstOrNull;
+                  if (act != null) Native.panel(act.$2);
+                }
+              },
+            ),
+          ),
+          if (q.isNotEmpty)
+            GestureDetector(
+              onTap: () {
+                ctrl.clear();
+                setState(() => q = '');
+              },
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Text('✕', style: R.mono(14, color: p.muted)),
+              ),
+            )
+          else
+            Text('検索', style: R.jp(12, color: p.muted)),
         ],
       ),
     );
   }
 }
 
-class _Tile extends StatelessWidget {
-  const _Tile({required this.app, required this.onTap, required this.onLong, this.cursor = false});
+class _Row extends StatelessWidget {
+  const _Row({required this.app, required this.onTap, required this.onLong, this.cursor = false});
   final App app;
   final bool cursor;
   final VoidCallback onTap, onLong;
@@ -305,32 +502,34 @@ class _Tile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
+    final tag = cats.skip(1).where((c) => c.ids.contains(app.cat)).firstOrNull;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       onLongPress: onLong,
       child: Container(
-        margin: const EdgeInsets.all(3),
+        height: LauncherState.rowH,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
         decoration: BoxDecoration(
           color: p.primary.withValues(alpha: cursor ? R.selectedFill : 0),
-          border: Border.all(color: cursor ? p.primary : Colors.transparent),
-          borderRadius: BorderRadius.circular(R.radius),
+          borderRadius: BorderRadius.circular(R.radius - 2),
         ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+        child: Row(
           children: [
-            Tinted(icon: app.icon, size: 46),
-            const SizedBox(height: 6),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
+            Container(width: 2, height: 22, color: cursor ? p.primary : Colors.transparent),
+            const SizedBox(width: 8),
+            Tinted(icon: app.icon, size: 38),
+            const SizedBox(width: 14),
+            Expanded(
               child: Text(
                 app.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: R.mono(10.5, color: p.fg.withValues(alpha: 0.9)),
+                style: R.mono(15, color: p.fg.withValues(alpha: 0.92)),
               ),
             ),
+            if (tag != null) Text(tag.jp, style: R.jp(12, color: p.muted.withValues(alpha: 0.7))),
+            const SizedBox(width: 6),
           ],
         ),
       ),

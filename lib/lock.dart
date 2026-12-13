@@ -24,6 +24,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Native.on('shown', _shown);
+    Native.on('reset', () => drag.animateTo(0, curve: Curves.easeOutCubic));
   }
 
   @override
@@ -35,7 +36,6 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
 
   Future<void> _shown() async {
     drag.value = 0;
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     await Store.load();
     if (mounted) setState(() => live = true); // pick up edits made in the home engine
     Clock.start();
@@ -80,7 +80,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
             final p = cfg.pal;
             if (!live) return ColoredBox(color: p.bg);
             final w = cfg.lockWidgets;
-            final clockBehind = cfg.lockDepth &&
+            final clockBehind =
+                cfg.lockDepth &&
                 w.contains('clock') &&
                 !cfg.clockBuried(cfg.clockY, clockHeight(cfg.lockClockStyle, cfg.clockScale) / size.height);
             final fade = ReverseAnimation(drag);

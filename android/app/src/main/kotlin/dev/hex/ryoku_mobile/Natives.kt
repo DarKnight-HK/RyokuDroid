@@ -20,6 +20,31 @@ object Natives {
     private var appCache: List<Map<String, Any>>? = null
     @Volatile var appsVersion = 1  // bumps on install/remove/update
 
+    /**
+     * Draw under both bars, nav bar fully transparent (no scrim strip), status
+     * bar hidden. Gesture navigation itself is untouched, so system gestures
+     * work on the first swipe.
+     */
+    fun edgeToEdge(w: android.view.Window) {
+        w.setDecorFitsSystemWindows(false)
+        @Suppress("DEPRECATION")
+        w.navigationBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        w.statusBarColor = android.graphics.Color.TRANSPARENT
+        w.isNavigationBarContrastEnforced = false
+        // some vendor builds (XOS) only skip their black gesture-bar backdrop with this legacy flag
+        @Suppress("DEPRECATION")
+        w.addFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
+        w.isStatusBarContrastEnforced = false
+        w.attributes = w.attributes.apply {
+            layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        w.insetsController?.let {
+            it.hide(android.view.WindowInsets.Type.statusBars())
+            it.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
     fun invalidateApps() { appCache = null; appsVersion++ }
 
     fun handle(a: Activity, call: MethodCall, result: MethodChannel.Result): Boolean {
@@ -94,6 +119,7 @@ object Natives {
                     "label" to ri.loadLabel(pm).toString(),
                     "pkg" to ri.activityInfo.packageName,
                     "icon" to out.toByteArray(),
+                    "cat" to ri.activityInfo.applicationInfo.category,
                 )
             }
             .sortedBy { (it["label"] as String).lowercase() }

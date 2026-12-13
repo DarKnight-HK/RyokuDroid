@@ -14,6 +14,14 @@ import 'theme.dart';
 
 /// Top inset with the status bar hidden: just clear the camera punch-hole,
 /// not the whole (invisible) status bar height.
+/// The camera punch-hole, if the display reports one at the top.
+Rect? topCutout(BuildContext context) {
+  for (final f in MediaQuery.displayFeaturesOf(context)) {
+    if (f.type == DisplayFeatureType.cutout && f.bounds.top < 5) return f.bounds;
+  }
+  return null;
+}
+
 double safeTop(BuildContext context) {
   var bottom = 0.0;
   for (final f in MediaQuery.displayFeaturesOf(context)) {
@@ -179,7 +187,10 @@ class BigClock extends StatelessWidget {
         final hh = n.hour.toString().padLeft(2, '0');
         final mm = n.minute.toString().padLeft(2, '0');
         final wd = weekdayJp[n.weekday - 1];
-        final glow = [Shadow(color: p.primary.withValues(alpha: 0.45), blurRadius: 28)];
+        final glow = [
+          Shadow(color: p.bg.withValues(alpha: 0.55), blurRadius: 18, offset: const Offset(0, 2)), // legible on bright walls
+          Shadow(color: p.primary.withValues(alpha: 0.35), blurRadius: 28),
+        ];
         TextStyle big(Color c, double sz) => R
             .mono(sz * scale, color: c, w: FontWeight.w700, track: -sz * scale / 22)
             .copyWith(height: 0.95, shadows: glow);
@@ -271,21 +282,29 @@ class NetMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
-    final glyph = switch (kind) { 'wifi' => '󰖩', 'cell' => '󰒢', 'none' => '󰖪', _ => '󰈀' };
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      Text(glyph, style: R.mono(12, color: kind == 'none' ? p.urgent : p.fg)),
-      if (kind == 'cell') ...[
-        const SizedBox(width: 4),
-        for (var i = 0; i < 4; i++)
-          Padding(
-            padding: const EdgeInsets.only(right: 1.5),
-            child: ColoredBox(
-              color: i < level ? p.fg : p.muted.withValues(alpha: 0.25),
-              child: SizedBox(width: 2.5, height: 4.0 + i * 2),
+    final glyph = switch (kind) {
+      'wifi' => '󰖩',
+      'cell' => '󰒢',
+      'none' => '󰖪',
+      _ => '󰈀',
+    };
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(glyph, style: R.mono(12, color: kind == 'none' ? p.urgent : p.fg)),
+        if (kind == 'cell') ...[
+          const SizedBox(width: 4),
+          for (var i = 0; i < 4; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 1.5),
+              child: ColoredBox(
+                color: i < level ? p.fg : p.muted.withValues(alpha: 0.25),
+                child: SizedBox(width: 2.5, height: 4.0 + i * 2),
+              ),
             ),
-          ),
+        ],
       ],
-    ]);
+    );
   }
 }
 
@@ -348,7 +367,14 @@ ImageProvider? subjectImage(Cfg c, {int? w}) {
 /// `veil` 0..1 crossfades to a pre-blurred copy (a 1/8 decode, upscaled):
 /// it looks like a blur but costs one tiny texture instead of a live filter.
 class DepthScene extends StatelessWidget {
-  const DepthScene({super.key, required this.cfg, this.middle, this.veil, this.depth = true, this.middleInFront = false});
+  const DepthScene({
+    super.key,
+    required this.cfg,
+    this.middle,
+    this.veil,
+    this.depth = true,
+    this.middleInFront = false,
+  });
   final Cfg cfg;
   final Widget? middle;
   final Animation<double>? veil;
@@ -408,8 +434,17 @@ class DepthScene extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                img(wallImage(cfg, w: (pxW / 20).round()), q: FilterQuality.high), // bicubic upscale = smooth blur
-                ColoredBox(color: cfg.pal.bg.withValues(alpha: 0.55)),
+                // blurred once per wallpaper, shown as a plain image; same
+                // overscan as the wall so workspace drift never exposes an edge
+                layer(
+                  img(
+                    cfg.blur != null && File(cfg.blur!).existsSync()
+                        ? FileImage(File(cfg.blur!))
+                        : (cfg.bundled ? const AssetImage('assets/wall/blur.jpg') : wallImage(cfg, w: 54)),
+                    q: FilterQuality.medium,
+                  ),
+                ),
+                Positioned.fill(child: ColoredBox(color: cfg.pal.bg.withValues(alpha: 0.55))),
               ],
             ),
           ),

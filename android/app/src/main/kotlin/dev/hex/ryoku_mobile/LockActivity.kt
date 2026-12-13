@@ -16,7 +16,19 @@ class LockActivity : FlutterActivity() {
     // Fingerprint/face unlocks the keyguard underneath us; USER_PRESENT is the
     // signal, so the lock leaves at the same moment with no extra swipe.
     private val present = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) = finish()
+        override fun onReceive(c: Context, i: Intent) = leave()
+    }
+
+    /** Exit with no animation: an animated exit would reveal the stock keyguard. */
+    private fun leave() {
+        if (isFinishing) return
+        window.setWindowAnimations(0)
+        finish()
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+        }
     }
 
     override fun getCachedEngineId() = RyokuApp.LOCK
@@ -25,9 +37,11 @@ class LockActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         setShowWhenLocked(true)
         super.onCreate(savedInstanceState)
+        Natives.edgeToEdge(window)
         // engine is pre-warmed: drop the system splash so the lock is instant
         if (android.os.Build.VERSION.SDK_INT >= 31) splashScreen.setOnExitAnimationListener { it.remove() }
-        overridePendingTransition(0, 0)
+        @Suppress("DEPRECATION") overridePendingTransition(0, 0)
+        window.setWindowAnimations(0)
         registerReceiver(present, IntentFilter(Intent.ACTION_USER_PRESENT))
     }
 
@@ -35,6 +49,8 @@ class LockActivity : FlutterActivity() {
         unregisterReceiver(present)
         super.onDestroy()
     }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i) }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
@@ -51,15 +67,22 @@ class LockActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        Natives.edgeToEdge(window)
+        // fingerprint already unlocked before we got a frame: never draw
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (!km.isKeyguardLocked && !intent.getBooleanExtra("preview", false)) return leave()
         channel?.invokeMethod("shown", null)
     }
 
     private fun unlock() {
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        if (!km.isKeyguardLocked) return finish()
+        if (!km.isKeyguardLocked) return leave()
         // secure keyguard: hand off to the system PIN/fingerprint, then leave
         km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
-            override fun onDismissSucceeded() = finish()
+            override fun onDismissSucceeded() = leave()
+            // back pressed on the PIN pad: bring the ryoku lock back instead of a faded shell
+            override fun onDismissCancelled() { channel?.invokeMethod("reset", null) }
+            override fun onDismissError() { channel?.invokeMethod("reset", null) }
         })
     }
 

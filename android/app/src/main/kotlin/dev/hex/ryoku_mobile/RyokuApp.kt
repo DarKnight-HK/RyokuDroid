@@ -65,9 +65,9 @@ class RyokuApp : Application() {
         return engine
     }
 
-    fun showLock() {
+    fun showLock(preview: Boolean = false) {
         warmLockEngine()
-        startActivity(Intent(this, LockActivity::class.java).addFlags(
+        startActivity(Intent(this, LockActivity::class.java).putExtra("preview", preview).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
         ))
     }

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'native.dart';
 import 'settings.dart';
 import 'theme.dart';
+import 'walls.dart';
 import 'widgets.dart';
 
 /// 設定 — every knob, live. Long-press the home screen to get here.
@@ -43,7 +44,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final path = await Native.pickImage('wall');
     if (path == null) return;
     PaintingBinding.instance.imageCache.clear();
-    await Store.set(c.copy(wall: path, subject: null, subjectRows: const []), recolor: true);
+    await Store.setWall(c.copy(wall: path, subject: null, subjectRows: const []));
     _cut();
   }
 
@@ -116,7 +117,10 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(height: 22),
 
               _section('wallpaper', [
-                _action('wallpaper', c.bundled ? 'ryoku default' : 'custom', '選', _pickWall),
+                _action('wallpapers', 'your collection + wallhaven search', '壁', () {
+                  Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WallsPage()));
+                }),
+                _action('from file', c.bundled ? 'ryoku default' : 'pick any image', '選', _pickWall),
                 if (!c.bundled)
                   _action(
                     'auto cutout',
@@ -130,7 +134,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     'reset',
                     'back to ryoku wall',
                     '戻',
-                    () => put(c.copy(wall: null, subject: null, subjectRows: const []), recolor: true),
+                    () => Store.setWall(c.copy(wall: null, subject: null, subjectRows: const [])),
                   ),
                 _toggle('depth effect', 'clock between wall and subject', c.depth, (v) => put(c.copy(depth: v))),
                 _slider('parallax', c.parallax, 0, 1, (v) {

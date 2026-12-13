@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'control.dart';
 import 'launcher.dart';
 import 'lock.dart';
 import 'native.dart';
@@ -11,9 +12,11 @@ import 'settings_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// Full bleed: no system status/nav bars on home and lock (ryoku draws its own).
-/// Gestures still work; a swipe from an edge reveals the bars transiently.
-void immersive() => SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+/// No system status bar (ryoku draws its own); gesture navigation stays live
+/// over a transparent background so home, back and recents work first time.
+/// Bars are configured natively (Natives.edgeToEdge); calling Flutter's
+/// setEnabledSystemUIMode would overwrite that with legacy flags.
+void immersive() {}
 
 Future<void> _boot() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -74,6 +77,55 @@ class Shell extends StatelessWidget {
   }
 }
 
+/// Minimal battery: outline cell with a proportional fill, tinted by state.
+class _BatteryGlyph extends StatelessWidget {
+  const _BatteryGlyph({required this.level, required this.charging, required this.pal});
+  final int level;
+  final bool charging;
+  final Pal pal;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = level <= 15 && !charging ? pal.urgent : (charging ? pal.primary : pal.fg);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 20,
+          height: 10,
+          padding: const EdgeInsets.all(1.5),
+          decoration: BoxDecoration(
+            border: Border.all(color: c.withValues(alpha: 0.7), width: 1),
+            borderRadius: BorderRadius.circular(2.5),
+          ),
+          alignment: Alignment.centerLeft,
+          child: FractionallySizedBox(
+            widthFactor: (level / 100).clamp(0.05, 1.0),
+            child: Container(
+              decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(1)),
+            ),
+          ),
+        ),
+        Container(width: 1.5, height: 4, color: c.withValues(alpha: 0.7)),
+        if (charging)
+          Padding(
+            padding: const EdgeInsets.only(left: 3),
+            child: Text('󱐋', style: R.mono(10, color: c)),
+          ),
+      ],
+    );
+  }
+}
+
+/// Catches every touch on a panel, including its empty areas, so nothing
+/// falls through to the home screen underneath.
+class _Absorb extends StatelessWidget {
+  const _Absorb({required this.child});
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => GestureDetector(behavior: HitTestBehavior.opaque, onTap: () {}, child: child);
+}
+
 const _kanjiNum = ['一', '二', '三', '四', '五', '六'];
 
 class Home extends StatefulWidget {
@@ -82,7 +134,7 @@ class Home extends StatefulWidget {
   State<Home> createState() => _HomeState();
 }
 
-class _HomeState extends State<Home> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindingObserver {
   final battery = ValueNotifier<(int, bool)>((0, false));
   final net = ValueNotifier<(String, int)>(('none', 0));
   final page = ValueNotifier<double>(0); // fractional workspace position
@@ -92,11 +144,19 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
   List<String> pinned = [];
   List<String> hidden = [];
   List<String> recent = [];
+  Map<String, int> freq = {};
   List<List<String>> ws = [[]]; // workspaces after the main one
 
   // drawer: 0 closed → 1 open, driven directly by the finger
   late final AnimationController sheet = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
   final launcherKey = GlobalKey<LauncherState>();
+
+  // control center: 0 closed → 1 open, pulled down from the top
+  late final AnimationController cc = AnimationController(vsync: this, duration: const Duration(milliseconds: 260))
+    ..addStatusListener(_ccStatus);
+  final ccKey = GlobalKey<ControlCenterState>();
+  bool _ccLive = false;
+  int _dragDir = 0; // which panel the current home drag drives: -1 drawer, 1 control center
 
   @override
   void initState() {
@@ -106,6 +166,9 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
     pager.addListener(_onPage);
     Parallax.start();
     _refresh();
+    // walls set before the blur existed get their backdrop made once
+    final c = Store.cfg.value;
+    if (c.wall != null && c.blur == null) Store.setWall(c);
     Clock.now.addListener(_battery); // battery rides the minute tick, no extra timer
   }
 
@@ -116,6 +179,7 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
     pager.removeListener(_onPage);
     pager.dispose();
     sheet.dispose();
+    cc.dispose();
     battery.dispose();
     net.dispose();
     page.dispose();
@@ -126,6 +190,7 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
 
   /// Home key: close drawer, else go back to the main workspace.
   void _homePressed() {
+    if (cc.value > 0) return closeCc();
     if (sheet.value > 0) return closeSheet();
     Navigator.of(context).popUntil((r) => r.isFirst);
     if (pager.hasClients && (pager.page ?? 0) > 0) {
@@ -145,6 +210,7 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
         Clock.stop();
         Parallax.stop(); // no sensor, no timers while another app is up
         closeSheet(instant: true);
+        closeCc(instant: true);
       default:
     }
   }
@@ -169,6 +235,7 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
     var pins = await Store.pins();
     final hid = await Store.hidden();
     final rec = await Store.recents();
+    final fq = await Store.freq();
     final w = await Store.workspaces();
     if (pins.isEmpty) pins = _defaultPins(list);
     if (!mounted) return;
@@ -178,6 +245,7 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
       byPkg = map;
       hidden = hid;
       recent = rec.where(map.containsKey).toList();
+      freq = fq;
       pinned = pins.where(map.containsKey).toList();
       ws = [for (final x in w) x.where(map.containsKey).toList()];
       if (ws.isEmpty) ws = [[]];
@@ -288,6 +356,46 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
       ..insert(0, a.pkg);
     if (recent.length > 8) recent.removeLast();
     Store.setRecents(recent);
+    freq[a.pkg] = (freq[a.pkg] ?? 0) + 1;
+    Store.setFreq(freq);
+  }
+
+  // ------------------------------------------------------------- control center
+
+  void _ccStatus(AnimationStatus s) {
+    if (s == AnimationStatus.dismissed && _ccLive) {
+      _ccLive = false;
+      ccKey.currentState?.close(); // stop listening, drop media art
+    }
+  }
+
+  void _ccStart() {
+    if (_ccLive) return;
+    _ccLive = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) => ccKey.currentState?.open());
+  }
+
+  void openCc() {
+    HapticFeedback.lightImpact();
+    _ccStart();
+    cc.animateTo(1, curve: Curves.easeOutCubic);
+  }
+
+  void closeCc({bool instant = false}) => instant ? cc.value = 0 : cc.animateTo(0, curve: Curves.easeOutCubic);
+
+  void _ccDrag(double dy) {
+    _ccStart();
+    final h = MediaQuery.sizeOf(context).height;
+    cc.value = (cc.value + dy / (h * 0.6)).clamp(0.0, 1.0);
+  }
+
+  void _ccSettle(double velocity) {
+    if (velocity > 300 || (velocity.abs() <= 300 && cc.value > 0.5)) {
+      if (cc.value < 1) HapticFeedback.lightImpact();
+      cc.animateTo(1, curve: Curves.easeOutCubic);
+    } else {
+      closeCc();
+    }
   }
 
   void _openSettings() {
@@ -374,7 +482,10 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
                               border: Border.all(color: i == onWorkspace ? p.primary : p.muted.withValues(alpha: 0.35)),
                               borderRadius: BorderRadius.circular(R.radius - 2),
                             ),
-                            child: Text(i <= ws.length ? '${i + 1}' : '+', style: R.mono(15, color: p.fg, w: FontWeight.w700)),
+                            child: Text(
+                              i <= ws.length ? '${i + 1}' : '+',
+                              style: R.mono(15, color: p.fg, w: FontWeight.w700),
+                            ),
                           ),
                         ),
                       ),
@@ -397,8 +508,8 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
-    final eased = CurvedAnimation(parent: sheet, curve: Curves.linear);
-    final hud = ReverseAnimation(sheet);
+    final anyPanel = AnimationMax<double>(sheet, cc);
+    final hud = ReverseAnimation(anyPanel);
     final visible = [
       for (final a in apps)
         if (!hidden.contains(a.pkg)) a,
@@ -414,15 +525,16 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
           valueListenable: Store.cfg,
           builder: (context, cfg, _) => GestureDetector(
             behavior: HitTestBehavior.opaque,
+            onVerticalDragStart: (_) => _dragDir = sheet.value > 0 ? -1 : (cc.value > 0 ? 1 : 0),
             onVerticalDragUpdate: (d) {
-              if (sheet.value > 0 || d.delta.dy < 0) _drag(d.delta.dy);
+              if (_dragDir == 0 && d.delta.dy != 0) _dragDir = d.delta.dy < 0 ? -1 : 1;
+              _dragDir < 0 ? _drag(d.delta.dy) : _ccDrag(d.delta.dy);
             },
             onVerticalDragEnd: (d) {
               final v = d.primaryVelocity ?? 0;
-              if (sheet.value > 0) return _settle(v);
-              if (v > 250) Native.shade();
+              _dragDir < 0 ? _settle(v) : _ccSettle(v);
+              _dragDir = 0;
             },
-            onDoubleTap: Native.shade,
             onLongPress: _openSettings,
             child: Stack(
               children: [
@@ -430,11 +542,18 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
                   child: ValueListenableBuilder(
                     valueListenable: page,
                     // workspace slide: the wall drifts a little, like hyprland's slide
-                    builder: (_, pg, child) => Transform.translate(offset: Offset(-pg * 18, 0), child: child),
+                    builder: (_, pg, child) => Transform.translate(
+                      // total drift stays inside the 6% overscan, however many workspaces
+                      offset: Offset(pages > 1 ? -(pg / (pages - 1) - 0.5) * size.width * 0.05 : 0, 0),
+                      child: child,
+                    ),
                     child: DepthScene(
                       cfg: cfg,
-                      veil: sheet,
-                      middleInFront: cfg.clockBuried(cfg.clockY, clockHeight(cfg.clockStyle, cfg.clockScale) / size.height),
+                      veil: anyPanel,
+                      middleInFront: cfg.clockBuried(
+                        cfg.clockY,
+                        clockHeight(cfg.clockStyle, cfg.clockScale) / size.height,
+                      ),
                       middle: Stack(
                         children: [
                           Positioned(
@@ -459,10 +578,11 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
                 ),
                 // workspaces
                 Positioned.fill(
-                  top: safeTop(context) + 60,
+                  top: safeTop(context) + 18,
                   bottom: 200,
-                  child: FadeTransition(
-                    opacity: hud,
+                  child: AnimatedBuilder(
+                    animation: anyPanel,
+                    builder: (_, child) => Offstage(offstage: anyPanel.value > 0, child: child),
                     child: PageView.builder(
                       controller: pager,
                       itemCount: pages,
@@ -471,23 +591,23 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
                   ),
                 ),
                 Positioned(
-                  top: safeTop(context),
-                  left: 14,
-                  right: 14,
-                  child: FadeTransition(opacity: hud, child: _topBar()),
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SlideTransition(
+                    position: Tween(begin: Offset.zero, end: const Offset(0, -1.2)).animate(anyPanel),
+                    child: _topBar(),
+                  ),
                 ),
                 Positioned(
                   left: 14,
                   right: 14,
-                  bottom: 18,
-                  child: FadeTransition(
-                    opacity: hud,
-                    child: SlideTransition(
-                      position: Tween(begin: Offset.zero, end: const Offset(0, 0.4)).animate(eased),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [_workspaceBar(pages, cfg.pal), const SizedBox(height: 8), _dock(cfg)],
-                      ),
+                  bottom: MediaQuery.viewPaddingOf(context).bottom + 8, // clear of the gesture zone
+                  child: SlideTransition(
+                    position: Tween(begin: Offset.zero, end: const Offset(0, 1.3)).animate(anyPanel),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [_workspaceBar(pages, cfg.pal), const SizedBox(height: 8), _dock(cfg)],
                     ),
                   ),
                 ),
@@ -499,17 +619,13 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
                       // drawer is not built at all while closed: no grid, no icons decoded
                       child: sheet.value == 0 ? const SizedBox.shrink() : child!,
                     ),
-                    child: FadeTransition(
-                      opacity: sheet,
-                      child: SlideTransition(
-                        position: Tween(begin: const Offset(0, 0.25), end: Offset.zero).animate(sheet),
+                    child: SlideTransition(
+                      position: Tween(begin: const Offset(0, 1), end: Offset.zero).animate(sheet),
+                      child: _Absorb(
                         child: Launcher(
                           key: launcherKey,
                           apps: visible,
-                          recents: [
-                            for (final r in recent)
-                              if (!hidden.contains(r)) byPkg[r]!,
-                          ],
+                          frequent: _frequent(),
                           onLaunch: (a) {
                             _launch(a);
                             closeSheet(instant: true);
@@ -517,6 +633,27 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
                           onMenu: appMenu,
                           onDrag: _drag,
                           onDragEnd: _settle,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                // control center, built only while pulled
+                Positioned.fill(
+                  child: AnimatedBuilder(
+                    animation: cc,
+                    builder: (_, child) => IgnorePointer(
+                      ignoring: cc.value < 0.5,
+                      child: cc.value == 0 ? const SizedBox.shrink() : child!,
+                    ),
+                    child: SlideTransition(
+                      position: Tween(begin: const Offset(0, -1), end: Offset.zero).animate(cc),
+                      child: _Absorb(
+                        child: ControlCenter(
+                          key: ccKey,
+                          onDrag: (dy) => _ccDrag(dy),
+                          onDragEnd: _ccSettle,
+                          onClose: closeCc,
                         ),
                       ),
                     ),
@@ -602,37 +739,107 @@ class _HomeState extends State<Home> with SingleTickerProviderStateMixin, Widget
     );
   }
 
+  /// Most-launched visible apps; falls back to recents until counts exist.
+  List<App> _frequent() {
+    final ids = freq.keys.where((k) => byPkg.containsKey(k) && !hidden.contains(k)).toList()
+      ..sort((a, b) => freq[b]!.compareTo(freq[a]!));
+    for (final r in recent) {
+      if (!ids.contains(r) && !hidden.contains(r)) ids.add(r);
+    }
+    return [for (final id in ids.take(5)) ?byPkg[id]];
+  }
+
+  /// Status bar where the system one used to be. Time on the left, one
+  /// capsule for network + battery on the right, and the middle kept free:
+  /// the camera hole and XOS's island pills live there.
   Widget _topBar() {
     final p = Store.cfg.value.pal;
-    return Panel(
-      alpha: 0.5,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      child: Row(children: [
-        ValueListenableBuilder(valueListenable: Clock.now, builder: (_, n, _) => Eyebrow(dateLine(n))),
-        const Spacer(),
-        // small time only when the big clock is off screen
-        ValueListenableBuilder(
-          valueListenable: page,
-          builder: (_, pg, _) => pg < 0.5
-              ? const SizedBox.shrink()
-              : ValueListenableBuilder(
-                  valueListenable: Clock.now,
-                  builder: (_, n, _) => Padding(
-                    padding: const EdgeInsets.only(right: 10),
+    final hole = topCutout(context);
+    final w = MediaQuery.sizeOf(context).width;
+    final barH = (hole?.bottom ?? 24) + 14;
+    final gap = hole == null ? 0.0 : hole.width + 120; // room for the island pill to grow
+    final side = (w - gap) / 2 - 18;
+    TextStyle t(double s, {Color? c, FontWeight wt = FontWeight.w700}) => R
+        .mono(s, color: c ?? p.fg, w: wt, track: 0.5)
+        .copyWith(shadows: [Shadow(color: p.bg.withValues(alpha: 0.8), blurRadius: 8)]);
+    return Container(
+      height: barH,
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [p.bg.withValues(alpha: 0.55), p.bg.withValues(alpha: 0)],
+        ),
+      ),
+      alignment: Alignment.center,
+      child: Row(
+        children: [
+          SizedBox(
+            width: side,
+            child: ValueListenableBuilder(
+              valueListenable: Clock.now,
+              builder: (_, n, _) => Row(
+                children: [
+                  Text('${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}', style: t(14)),
+                  const SizedBox(width: 8),
+                  Container(width: 3, height: 3, color: p.primary),
+                  const SizedBox(width: 8),
+                  Flexible(
                     child: Text(
-                      '${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}',
-                      style: R.mono(11, color: p.fg, w: FontWeight.w700, track: 1),
+                      '${weekdayEn[n.weekday - 1]} ${n.day}',
+                      overflow: TextOverflow.clip,
+                      softWrap: false,
+                      style: t(11, c: p.fg.withValues(alpha: 0.7), wt: FontWeight.w400),
                     ),
                   ),
+                ],
+              ),
+            ),
+          ),
+          const Spacer(),
+          SizedBox(
+            width: side,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: p.bg.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(99),
+                  border: Border.all(color: p.fg.withValues(alpha: 0.10)),
                 ),
-        ),
-        ValueListenableBuilder(valueListenable: net, builder: (_, n, _) => NetMeter(kind: n.$1, level: n.$2)),
-        const SizedBox(width: 10),
-        ValueListenableBuilder(
-          valueListenable: battery,
-          builder: (_, b, _) => BatteryMeter(level: b.$1, charging: b.$2),
-        ),
-      ]),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ValueListenableBuilder(
+                      valueListenable: net,
+                      builder: (_, n, _) => NetMeter(kind: n.$1, level: n.$2),
+                    ),
+                    Container(
+                      width: 1,
+                      height: 10,
+                      margin: const EdgeInsets.symmetric(horizontal: 8),
+                      color: p.fg.withValues(alpha: 0.2),
+                    ),
+                    ValueListenableBuilder(
+                      valueListenable: battery,
+                      builder: (_, b, _) => Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _BatteryGlyph(level: b.$1, charging: b.$2, pal: p),
+                          const SizedBox(width: 5),
+                          Text('${b.$1}', style: t(11)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
