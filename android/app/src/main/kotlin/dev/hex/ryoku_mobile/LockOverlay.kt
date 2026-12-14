@@ -66,14 +66,26 @@ class EngineOverlay(
     private val transparent: Boolean,
     private val focusable: Boolean,
     private val onBack: (() -> Unit)? = null,
+    /** Park the window (invisible, untouchable) instead of removing it: the next show is instant. */
+    private val keep: Boolean = false,
 ) {
     private var view: FlutterView? = null
     private var engine: FlutterEngine? = null
-    val showing get() = view != null
+    private var parked = false
+    val showing get() = view != null && !parked
 
-    /** True when newly attached. */
+    /** True when newly shown. */
     fun show(svc: android.accessibilityservice.AccessibilityService, e: FlutterEngine): Boolean {
-        if (view != null) return false
+        view?.let { v ->
+            if (!parked) return false
+            parked = false
+            val lp = v.layoutParams as WindowManager.LayoutParams
+            lp.alpha = 1f
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            try { svc.getSystemService(WindowManager::class.java).updateViewLayout(v, lp) } catch (_: Exception) {}
+            e.lifecycleChannel.appIsResumed()
+            return true
+        }
         val wm = svc.getSystemService(WindowManager::class.java)
         val v = object : FlutterView(svc, FlutterSurfaceView(svc, transparent)) {
             override fun dispatchKeyEvent(ev: android.view.KeyEvent): Boolean {
@@ -110,6 +122,7 @@ class EngineOverlay(
     /** Take or give back input focus (keyboard, back key) without re-adding the window. */
     fun focus(ctx: Context, on: Boolean) {
         val v = view ?: return
+        if (parked) return
         val lp = v.layoutParams as WindowManager.LayoutParams
         lp.flags = if (on) lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -118,6 +131,16 @@ class EngineOverlay(
 
     fun hide(ctx: Context) {
         val v = view ?: return
+        if (keep) {
+            if (parked) return
+            parked = true
+            val lp = v.layoutParams as WindowManager.LayoutParams
+            lp.alpha = 0f
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            try { ctx.getSystemService(WindowManager::class.java).updateViewLayout(v, lp) } catch (_: Exception) {}
+            engine?.lifecycleChannel?.appIsPaused()
+            return
+        }
         view = null
         engine?.lifecycleChannel?.appIsPaused()
         v.detachFromFlutterEngine()

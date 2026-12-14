@@ -75,11 +75,23 @@ class Native {
   /// Native → Dart events: 'home' (home key on home), 'shown' (lock visible).
   static void on(String event, VoidCallback cb) {
     _handlers[event] = cb;
-    _ch.setMethodCallHandler((call) async {
-      if (call.method == 'hide') return onHide?.call((call.arguments as List).cast<String>());
-      _handlers[call.method]?.call();
-    });
+    _listen();
   }
+
+  /// Same, for events that carry a value (drag deltas, flags).
+  static void onArg(String event, void Function(dynamic) cb) {
+    _argHandlers[event] = cb;
+    _listen();
+  }
+
+  static final _argHandlers = <String, void Function(dynamic)>{};
+
+  static void _listen() => _ch.setMethodCallHandler((call) async {
+    if (call.method == 'hide') return onHide?.call((call.arguments as List).cast<String>());
+    final a = _argHandlers[call.method];
+    if (a != null) return a(call.arguments);
+    _handlers[call.method]?.call();
+  });
 
   /// adb setup: `am start -n dev.hex.ryoku_mobile/.MainActivity --esa hide pkg1,pkg2`
   static void Function(List<String>)? onHide;

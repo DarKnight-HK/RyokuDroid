@@ -230,8 +230,11 @@ class BarService : AccessibilityService() {
                 // SystemUI watches top-edge swipes itself, so its shade always starts
                 // to open. Ours is an overlay above it: cover it on this very event
                 // and collapse it unseen underneath.
+                // our panel may hold focus already (pulled from our own bar): hand
+                // it to the shade so a back can collapse it, then take it back
+                cc.focus(this, false)
                 collapseShade(0) // first, while the shade still has focus
-                openCc()
+                if (cc.showing) takeFocus(0) else openCc()
             }
             return
         }
@@ -260,7 +263,7 @@ class BarService : AccessibilityService() {
     /** SystemUI ignores a collapse while its open animation runs: keep asking until it's down. */
     private fun collapseShade(n: Int) {
         // some ROMs ignore DISMISS_NOTIFICATION_SHADE; back always collapses the
-        // shade while it holds focus (ours never takes it), and is only sent
+        // shade while it holds focus (ours gives it up meanwhile), and is only sent
         // while the shade is really open, so it can't reach the app behind
         if (n == 0) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
         else if (shadeFocused()) performGlobalAction(GLOBAL_ACTION_BACK)
@@ -360,21 +363,31 @@ class BarService : AccessibilityService() {
 
     /** The control center, drawn above apps *and* the stock shade. */
     private var ccOver = "" // app in front when the control center opened
-    private val cc = EngineOverlay("RyokuCc", transparent = true, focusable = false) {
+    private val cc = EngineOverlay("RyokuCc", transparent = true, focusable = false, keep = true, onBack = {
         RyokuApp.ccChannel?.invokeMethod("ccClose", null)
-    }
+    })
 
-    fun openCc() {
+    /** [follow]: the finger is still down on the bar and will drive the panel. */
+    fun openCc(follow: Boolean = false) {
         val e = (application as RyokuApp).warmCcEngine()
         if (!cc.show(this, e)) return
         ccOver = fg
         ccOpen = true
-        RyokuApp.ccChannel?.invokeMethod("ccOpen", null)
+        RyokuApp.ccChannel?.invokeMethod("ccOpen", follow)
+        takeFocus(0)
+    }
+
+    /** Back must reach the panel, not the app under it: take input focus, but only
+     *  once the stock shade is down, or SystemUI would never let go of it. */
+    private fun takeFocus(n: Int) {
+        if (!cc.showing) return
+        if (shadeOpen() && n < 20) { main.postDelayed({ takeFocus(n + 1) }, 80L); return }
+        cc.focus(this, true)
     }
 
     /** Instant, no animation: used once Dart has animated out, or before launching something. */
     /** The reply field wants the keyboard: only then may the overlay take focus. */
-    fun ccFocus(on: Boolean) = cc.focus(this, on)
+    fun ccFocus(on: Boolean) { if (on) cc.focus(this, true) } // open panel keeps focus for back
 
     fun closeCc() {
         if (!cc.showing) return
@@ -427,6 +440,8 @@ class BarService : AccessibilityService() {
         private val r = RectF()
         private var downY = 0f
         private var fired = false
+        private var lastY = 0f
+        private var vt: android.view.VelocityTracker? = null
 
         /** Right edge of the camera punch hole plus a 12dp margin: the
          *  right cluster never grows past it. */
@@ -565,9 +580,25 @@ class BarService : AccessibilityService() {
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downY = e.rawY; fired = false }
-                MotionEvent.ACTION_MOVE -> if (!fired && e.rawY - downY > 12 * d) { fired = true; openCc() }
-                MotionEvent.ACTION_UP -> if (!fired) { fired = true; openCc() }
+                // the panel follows the finger from the first pixel, like the stock shade
+                MotionEvent.ACTION_DOWN -> {
+                    downY = e.rawY; lastY = e.rawY; fired = false
+                    vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    vt?.addMovement(e)
+                    if (!fired && e.rawY - downY > 6 * d) { fired = true; openCc(follow = true) }
+                    if (fired) RyokuApp.ccChannel?.invokeMethod("ccDrag", ((e.rawY - lastY) / d).toDouble())
+                    lastY = e.rawY
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
+                    val v = (vt?.yVelocity ?: 0f) / d
+                    vt?.recycle(); vt = null
+                    if (!fired) openCc() // a tap opens it fully
+                    else RyokuApp.ccChannel?.invokeMethod("ccDragEnd", v.toDouble())
+                    fired = true
+                }
             }
             return true
         }
