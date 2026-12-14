@@ -45,10 +45,18 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
   }
 
   Future<void> _close() async {
-    if (_closing) return;
+    // already on its way down: let that one finish
+    if (_closing && a.isAnimating) return;
     _closing = true;
-    await springTo(a, 0);
-    _closing = false;
+    try {
+      // a touch mid-close stops the spring; its plain future would then never
+      // complete and leave the panel half-open, holding focus, deaf to back
+      await springTo(a, 0).orCancel;
+    } on TickerCanceled {
+      return;
+    } finally {
+      _closing = false;
+    }
     key.currentState?.close();
     Native.ccDone();
   }
@@ -128,6 +136,11 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
                     final dy = e.position.dy - _y0;
                     final fast = (e.timeStamp - _t0).inMilliseconds < 450;
                     if ((!_scrolled || _hitEnd) && dy < -90 && fast) _close();
+                    // never leave it resting half-way: whatever handled this
+                    // gesture has had its frame to start a spring by then
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && !a.isAnimating && a.value > 0 && a.value < 1) _settle(0);
+                    });
                   },
                   child: ControlCenter(key: key, onDrag: _drag, onDragEnd: _settle, onClose: _close),
                 ),
