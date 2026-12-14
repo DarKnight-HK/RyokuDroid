@@ -1,7 +1,6 @@
 import 'dart:math';
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'dart:ui' show DisplayFeatureType;
 
@@ -118,26 +117,91 @@ class Seal extends StatelessWidget {
 
 /// App icon washed into the palette: luminance mapped onto bg → primary → fg,
 /// so stock icons sit inside the rice. strength 0 = original colours.
-class Tinted extends StatelessWidget {
-  const Tinted({super.key, required this.icon, this.size = 40});
-  final Uint8List icon;
+/// An app's icon as the user set it up (Settings → Home → Icons, or the
+/// app's long-press menu): its shape, colours, size, or a picture of their
+/// own. [size] is the slot it fills before the user's icon size applies.
+class AppIcon extends StatelessWidget {
+  const AppIcon({super.key, required this.app, this.size = 40});
+  final App app;
   final double size;
 
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
-    final s = Store.cfg.value.iconTint;
-    final img = Image.memory(
-      icon,
-      width: size,
-      height: size,
-      cacheWidth: (size * 3).round(), // decode small, never at 144 for 28px rows
+    final c = Store.cfg.value;
+    final s = size * c.iconScale;
+    final px = (s * MediaQuery.devicePixelRatioOf(context)).round();
+    Widget picture(ImageProvider prov, {Color? tint}) => Image(
+      image: ResizeImage(prov, width: px, policy: ResizeImagePolicy.fit),
+      width: s,
+      height: s,
+      fit: BoxFit.cover,
       gaplessPlayback: true,
       filterQuality: FilterQuality.medium,
+      color: tint,
+      colorBlendMode: tint == null ? null : BlendMode.srcIn,
     );
-    if (s <= 0) return img;
-    // grayscale luminance weights, scaled into the primary hue, plus a lift
-    // toward fg so whites stay paper-coloured.
+    final shape = c.iconShape;
+    // the outline every shaped icon is cut to
+    ShapeBorder outline() => switch (shape) {
+      IconShape.circle || IconShape.system => const CircleBorder(),
+      IconShape.squircle => ContinuousRectangleBorder(borderRadius: BorderRadius.circular(s * 0.62)),
+      IconShape.rounded => RoundedRectangleBorder(borderRadius: BorderRadius.circular(s * 0.24)),
+      IconShape.square => RoundedRectangleBorder(borderRadius: BorderRadius.circular(s * 0.06)),
+    };
+    Widget cut(Widget w) => ClipPath(clipper: ShapeBorderClipper(shape: outline()), child: w);
+    // a legacy icon has no layers to cut: it sits on a plate in the shape
+    Widget plated(Widget w, Color plate) => cut(
+      ColoredBox(
+        color: plate,
+        child: SizedBox.square(
+          dimension: s,
+          child: Padding(padding: EdgeInsets.all(s * 0.16), child: w),
+        ),
+      ),
+    );
+
+    // the user's own picture beats everything else
+    final own = c.iconImage(app.pkg);
+    if (own != null && File(own).existsSync()) {
+      return cut(picture(FileImage(File(own))));
+    }
+
+    // themed: the app's one-colour glyph on a tonal plate, as Android 13 draws it
+    if (c.iconStyle == IconStyle.themed && app.mono != null) {
+      final plate = Color.alphaBlend(p.primary.withValues(alpha: 0.24), Color.alphaBlend(p.fg.withValues(alpha: 0.08), p.bg));
+      return cut(
+        ColoredBox(
+          color: plate,
+          child: picture(MemoryImage(app.mono!), tint: Color.lerp(p.primary, p.fg, 0.35)),
+        ),
+      );
+    }
+
+    final Widget base = shape == IconShape.system
+        ? picture(MemoryImage(app.icon))
+        : app.full != null
+        ? cut(picture(MemoryImage(app.full!)))
+        : plated(picture(MemoryImage(app.icon)), const Color(0xFFF4F4F4));
+    return switch (c.iconStyle) {
+      IconStyle.original => base,
+      IconStyle.grey => ColorFiltered(
+        colorFilter: const ColorFilter.matrix([
+          0.2126, 0.7152, 0.0722, 0, 0, //
+          0.2126, 0.7152, 0.0722, 0, 0,
+          0.2126, 0.7152, 0.0722, 0, 0,
+          0, 0, 0, 1, 0,
+        ]),
+        child: base,
+      ),
+      // tinted, and themed for an app without a glyph of its own
+      _ => ColorFiltered(colorFilter: _tint(p, c.iconTint <= 0 ? 1 : c.iconTint), child: base),
+    };
+  }
+
+  /// Greyscale luminance scaled into the primary hue, plus a lift toward fg
+  /// so whites stay paper-coloured; [s] is how far (0 … 1).
+  static ColorFilter _tint(Pal p, double s) {
     double ch(Color c, int i) => (i == 0
         ? c.r
         : i == 1
@@ -155,7 +219,7 @@ class Tinted extends StatelessWidget {
       ];
     }
 
-    return ColorFiltered(colorFilter: ColorFilter.matrix([...row(0), ...row(1), ...row(2), 0, 0, 0, 1, 0]), child: img);
+    return ColorFilter.matrix([...row(0), ...row(1), ...row(2), 0, 0, 0, 1, 0]);
   }
 }
 

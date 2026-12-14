@@ -324,7 +324,7 @@ class LauncherState extends State<Launcher> {
                         onLongPress: () => widget.onMenu(a),
                         child: Column(
                           children: [
-                            Tinted(icon: a.icon, size: 40),
+                            AppIcon(app: a, size: 40),
                             const SizedBox(height: 4),
                             Text(
                               a.label,
@@ -533,7 +533,7 @@ class _Row extends StatelessWidget {
           children: [
             Container(width: 2, height: 22, color: cursor ? p.primary : Colors.transparent),
             const SizedBox(width: 8),
-            Tinted(icon: app.icon, size: 34),
+            AppIcon(app: app, size: 34),
             const SizedBox(width: 14),
             Expanded(
               child: Text(

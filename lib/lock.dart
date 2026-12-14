@@ -216,14 +216,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
   Offset? _at(Cfg cfg, String id) => canvas.live[id] ?? cfg.placeOf(id);
 
   /// A widget pinned at its free spot, centred on x, never wider than the screen.
-  Widget _free(Size size, Offset at, Widget child) => Positioned(
-    left: at.dx * size.width,
-    top: at.dy * size.height,
-    child: FractionalTranslation(
-      translation: const Offset(-0.5, 0),
-      child: ConstrainedBox(constraints: BoxConstraints(maxWidth: size.width - 24), child: child),
-    ),
-  );
+  Widget _free(Size size, Offset at, Widget child) => PlacedAt(at: at, child: child);
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {

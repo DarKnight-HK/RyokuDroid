@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'crop.dart';
+import 'setup.dart';
+import 'icons.dart';
 import 'lock.dart';
 import 'native.dart';
 import 'settings.dart';
@@ -169,6 +171,12 @@ class _SettingsPageState extends State<SettingsPage> {
                           MaterialPageRoute(builder: (_) => SettingsPage(page: id)),
                         ),
                       ),
+                    _row(
+                      'Permissions & setup',
+                      'Home, notifications, status bar, lock and more',
+                      leading: Icons.verified_user_outlined,
+                      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SetupPage())),
+                    ),
                   ]),
                 if (page == 'look')
                   _section('text', [
@@ -323,6 +331,15 @@ class _SettingsPageState extends State<SettingsPage> {
                   ]),
 
                 if (page == 'home')
+                  _section('icons', [
+                    _action(
+                      'shape, style and size',
+                      'for every app · long-press an app to rename it or give it a picture',
+                      '絵',
+                      () => iconsSheet(context, apps),
+                    ),
+                  ]),
+                if (page == 'home')
                   _section('shell', [
                     _toggle(
                       'double tap to lock',
@@ -330,15 +347,18 @@ class _SettingsPageState extends State<SettingsPage> {
                       c.tapLock,
                       (v) => put(c.copy(tapLock: v)),
                     ),
-                    _text('seal glyph', c.mark, (v) => put(c.copy(mark: v.isEmpty ? '力' : v.characters.first))),
-                    _slider(
-                      'icon tint',
-                      c.iconTint,
-                      0,
-                      1,
-                      (v) => put(c.copy(iconTint: v)),
-                      label: c.iconTint == 0 ? 'original' : '${(c.iconTint * 100).round()}%',
-                    ),
+                    // the seal is the Ryoku look's mark
+                    if (c.theme == UiTheme.ryoku)
+                      _text('seal glyph', c.mark, (v) => put(c.copy(mark: v.isEmpty ? '力' : v.characters.first))),
+                    if (c.iconStyle == IconStyle.tinted)
+                      _slider(
+                        'icon tint',
+                        c.iconTint.clamp(0.1, 1.0),
+                        0.1,
+                        1,
+                        (v) => put(c.copy(iconTint: v)),
+                        label: '${(c.iconTint * 100).round()}%',
+                      ),
                     _toggle(
                       'dock labels',
                       'show names under pinned apps',

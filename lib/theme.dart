@@ -236,6 +236,7 @@ const kanjiIcons = <String, IconData>{
   '具': Icons.handyman_outlined,
   '他': Icons.more_horiz_rounded,
   '通知': Icons.notifications_none_rounded,
+  '絵': Icons.edit_outlined,
 };
 
 /// A decorative mark: the kanji under the Ryoku look, its icon under the others.

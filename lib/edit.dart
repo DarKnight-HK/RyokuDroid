@@ -138,7 +138,7 @@ class _PickerState extends State<_Picker> {
                   onTap: () => Navigator.pop(context, list[i]),
                   child: Row(
                     children: [
-                      Tinted(icon: list[i].icon, size: 34),
+                      AppIcon(app: list[i], size: 34),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(

@@ -89,6 +89,38 @@ open class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "previewLock" -> { (application as RyokuApp).showLock(preview = true); result.success(true) }
+                // first-run setup: what is granted so far
+                "setup" -> {
+                    val roles = getSystemService(android.app.role.RoleManager::class.java)
+                    fun has(p: String) = checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    result.success(mapOf(
+                        "home" to (roles?.isRoleHeld(android.app.role.RoleManager.ROLE_HOME) == true),
+                        "overlay" to Settings.canDrawOverlays(this),
+                        "notif" to NotificationManagerCompatLite.enabled(this),
+                        "bar" to (Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+                            ?.contains("$packageName/") == true),
+                        "phone" to has(android.Manifest.permission.READ_PHONE_STATE),
+                        "write" to Settings.System.canWrite(this),
+                        "secure" to has(android.Manifest.permission.WRITE_SECURE_SETTINGS),
+                    ))
+                }
+                "requestHome" -> {
+                    val roles = getSystemService(android.app.role.RoleManager::class.java)
+                    try {
+                        if (roles != null && roles.isRoleAvailable(android.app.role.RoleManager.ROLE_HOME))
+                            startActivityForResult(roles.createRequestRoleIntent(android.app.role.RoleManager.ROLE_HOME), 11)
+                        else startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+                    } catch (_: Exception) { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+                    result.success(true)
+                }
+                "requestPhone" -> {
+                    requestPermissions(arrayOf(android.Manifest.permission.READ_PHONE_STATE), 12)
+                    result.success(true)
+                }
+                "requestWrite" -> {
+                    startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }

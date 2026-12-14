@@ -57,6 +57,40 @@ class CanvasCtl extends ChangeNotifier {
   }
 }
 
+/// Lays a placed thing out at its spot ([at]: centre x, top y, as fractions
+/// of the area) and nudges it so the whole box stays on screen: a clock that
+/// grows (a bigger style, a theme) never runs off an edge, wherever its
+/// centre was saved. Only the child takes touches.
+class PlacedAt extends StatelessWidget {
+  const PlacedAt({super.key, required this.at, required this.child, this.margin = 12});
+  final Offset at;
+  final double margin;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      Positioned.fill(child: CustomSingleChildLayout(delegate: _AtDelegate(at, margin), child: child));
+}
+
+class _AtDelegate extends SingleChildLayoutDelegate {
+  _AtDelegate(this.at, this.margin);
+  final Offset at;
+  final double margin;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints c) =>
+      BoxConstraints(maxWidth: max(0, c.maxWidth - 2 * margin), maxHeight: c.maxHeight);
+
+  @override
+  Offset getPositionForChild(Size size, Size child) => Offset(
+    (at.dx * size.width - child.width / 2).clamp(margin, max(margin, size.width - margin - child.width)),
+    (at.dy * size.height).clamp(0, max(0, size.height - child.height)),
+  );
+
+  @override
+  bool shouldRelayout(_AtDelegate o) => o.at != at || o.margin != margin;
+}
+
 /// Wraps one placed thing; while [editing] it paints its frame (and × / knob).
 class EditFrame extends StatelessWidget {
   const EditFrame({

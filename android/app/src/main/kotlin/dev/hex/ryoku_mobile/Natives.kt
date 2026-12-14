@@ -167,24 +167,39 @@ object Natives {
     private fun listApps(a: Context): List<Map<String, Any>> {
         val pm = a.packageManager
         val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val size = 96
+        val size = 128 // 48 dp at 3x is 144 px: 96 was visibly soft
+        fun png(draw: (Canvas) -> Unit): ByteArray {
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            draw(Canvas(bmp))
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bmp.recycle()
+            return out.toByteArray()
+        }
+        // an adaptive icon's layers, edge to edge and unmasked: they are 1.5x the
+        // visible icon, centred, so the launcher can cut any shape out of them
+        fun layers(vararg ls: android.graphics.drawable.Drawable?) = png { c ->
+            val pad = size / 4
+            for (l in ls) { if (l == null) continue; l.setBounds(-pad, -pad, size + pad, size + pad); l.draw(c) }
+        }
         return pm.queryIntentActivities(q, 0)
             .filter { it.activityInfo.packageName != a.packageName }
             .distinctBy { it.activityInfo.packageName }
             .map { ri ->
                 val d = ri.loadIcon(pm)
-                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-                d.setBounds(0, 0, size, size)
-                d.draw(Canvas(bmp))
-                val out = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-                bmp.recycle()
-                mapOf(
+                val icon = png { c -> d.setBounds(0, 0, size, size); d.draw(c) } // the system's own shape
+                val m = mutableMapOf<String, Any>(
                     "label" to ri.loadLabel(pm).toString(),
                     "pkg" to ri.activityInfo.packageName,
-                    "icon" to out.toByteArray(),
+                    "icon" to icon,
                     "cat" to ri.activityInfo.applicationInfo.category,
                 )
+                if (d is android.graphics.drawable.AdaptiveIconDrawable) {
+                    m["full"] = layers(d.background, d.foreground)
+                    // Android 13 themed icons: the app's own one-colour glyph
+                    if (android.os.Build.VERSION.SDK_INT >= 33) d.monochrome?.let { m["mono"] = layers(it) }
+                }
+                m
             }
             .sortedBy { (it["label"] as String).lowercase() }
     }

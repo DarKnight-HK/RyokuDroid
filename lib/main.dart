@@ -14,6 +14,8 @@ import 'lock.dart';
 import 'native.dart';
 import 'settings.dart';
 import 'settings_page.dart';
+import 'setup.dart';
+import 'icons.dart';
 import 'theme.dart';
 import 'vault.dart';
 import 'walls.dart';
@@ -226,6 +228,13 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     Store.migrateDepth();
     Store.migrateLum();
     Native.on('home', _homePressed);
+    // first launch: walk through the permissions once (Settings has it after)
+    Store.tip('setup', times: 1).then((first) {
+      if (!first || !mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SetupPage(firstRun: true)));
+      });
+    });
     // the drawer or the control center fully open hides the whole scene
     void covered() => Parallax.hold(#panels, sheet.value >= 1 || cc.value >= 1);
     sheet.addListener(covered);
@@ -317,8 +326,14 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     // icons cross the channel only when a package changed; otherwise the
     // already-decoded images stay in place
     final v = await Native.appsVersion();
-    final list = v == _appsVersion ? apps : await Native.apps();
+    final list = [...(v == _appsVersion ? apps : await Native.apps())];
     _appsVersion = v;
+    // the user's renames, and the A–Z order they make
+    final cfg = Store.cfg.value;
+    for (final a in list) {
+      a.label = cfg.iconLabel(a.pkg) ?? a.sysLabel;
+    }
+    list.sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
     var pins = await Store.pins();
     final hid = await Store.hidden();
     final rec = await Store.recents();
@@ -583,7 +598,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
         data: a.pkg,
         delay: const Duration(milliseconds: 120),
         hapticFeedbackOnStart: true,
-        feedback: Tinted(icon: a.icon, size: 58),
+        feedback: AppIcon(app: a, size: 58),
         childWhenDragging: Opacity(opacity: 0.25, child: child),
         child: AnimatedScale(scale: cand.isEmpty ? 1 : 0.82, duration: const Duration(milliseconds: 120), child: tile),
       ),
@@ -642,7 +657,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                   width: 32,
                   child: Mark(glyph, size: 16, color: p.primary),
                 ),
-                Text(label, style: R.mono(14, color: p.fg)),
+                Text(R.look.mono ? label : label[0].toUpperCase() + label.substring(1), style: R.mono(14, color: p.fg)),
               ],
             ),
           ),
@@ -658,7 +673,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               children: [
                 Row(
                   children: [
-                    Tinted(icon: a.icon, size: 34),
+                    AppIcon(app: a, size: 34),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
@@ -704,6 +719,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                 const SizedBox(height: 4),
                 if (onWorkspace != null) item('外', 'remove from workspace', () => removeFromWorkspace(a)),
                 item('隠', 'hide from drawer', () => toggleHidden(a)),
+                item('絵', 'edit icon', () => editIcon(context, a, _refresh)),
                 item('情', 'app info', () => Native.info(a.pkg)),
               ],
             ),
@@ -957,14 +973,9 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
             w: (_clockBox?.width ?? size.width * 0.7) / size.width,
             screen: size,
           );
-    return Positioned(
-      left: at.dx * size.width,
-      top: at.dy * size.height,
-      child: FractionalTranslation(
-        translation: const Offset(-0.5, 0),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: size.width - 24),
-          child: FadeTransition(
+    return PlacedAt(
+      at: at,
+      child: FadeTransition(
             opacity: ReverseAnimation(AnimationMax<double>(sheet, cc)), // hidden under the drawer and panel
             child: ValueListenableBuilder(
               valueListenable: page,
@@ -987,8 +998,6 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               ),
             ),
           ),
-        ),
-      ),
     );
   }
 
@@ -1101,7 +1110,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     mainAxisAlignment: MainAxisAlignment.center,
     mainAxisSize: MainAxisSize.min,
     children: [
-      Tinted(icon: a.icon, size: 48),
+      AppIcon(app: a, size: 48),
       const SizedBox(height: 6),
       Text(
         a.label,
@@ -1388,7 +1397,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     final visual = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Tinted(icon: a.icon, size: 48),
+        AppIcon(app: a, size: 48),
         if (cfg.dockLabels) ...[
           const SizedBox(height: 4),
           SizedBox(

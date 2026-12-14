@@ -76,6 +76,12 @@ The app list and carrier names are blurred.
   - Width and height can drift apart only so far, so a widget keeps its shape. It stops with a tick at the limit and never grows wider than the screen.
   - Handles near the screen edge don't trigger the system back swipe.
 - **Widgets.** Seal, clock, date, battery, custom text, next alarm, month calendar, and day and year progress. Each has a card or bare look, a color and a size.
+- **Icons.** Settings → Home screen → Icons:
+  - shape: the system's, circle, squircle, rounded or square (adaptive icons are cut from their own layers, older icons sit on a plate)
+  - style: original, themed (each app's own one-colour glyph on a tonal plate, like Android 13), tinted or grey
+  - size
+
+  Long-press any app → Edit icon to rename it or give it a picture of your own.
 - **Workspaces.** Up to six home pages, switched by swiping or from the page strip above the dock.
 - **Edit mode** also lets you:
   - drag icons to reorder them or move them to another workspace
@@ -119,13 +125,11 @@ flutter build apk --release --split-per-abi --target-platform android-arm64
 adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 ```
 
-Then set Strata as the home app (Settings → Apps → Default apps → Home app).
-The lockscreen needs "Display over other apps" permission. The settings page asks for it.
+On first launch Strata opens a setup page that asks for each permission in the app and says what it is for: home app, notifications, the status bar and control center (accessibility), the lock screen (display over other apps), signal and SIMs, and brightness and rotation. Each one turns on one part of Strata, and the page stays in Settings → Permissions & setup.
 
-The status bar and control center in other apps need the accessibility service: Settings → Accessibility → Strata bar. For the signal type and the night light tile, grant two permissions over adb:
+One permission can only be granted from a computer, and it is optional. It lets the night light tile switch night light directly; without it the tile opens the display settings:
 
 ```
-adb shell pm grant dev.hex.ryoku_mobile android.permission.READ_PHONE_STATE
 adb shell pm grant dev.hex.ryoku_mobile android.permission.WRITE_SECURE_SETTINGS
 ```
 

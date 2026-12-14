@@ -4,10 +4,13 @@ import 'dart:ui' show Rect;
 import 'package:flutter/services.dart';
 
 class App {
-  App(this.label, this.pkg, this.icon, this.cat);
-  final String label;
+  App(this.sysLabel, this.pkg, this.icon, this.cat, {this.full, this.mono}) : label = sysLabel;
+  final String sysLabel; // the app's own name
+  String label; // what Strata shows: the user's rename, else [sysLabel]
   final String pkg;
-  final Uint8List icon;
+  final Uint8List icon; // drawn in the system's icon shape
+  final Uint8List? full; // adaptive icons: the layers unmasked, to cut any shape from
+  final Uint8List? mono; // Android 13+ themed-icon glyph, when the app has one
   final int cat; // ApplicationInfo.category, -1 when the app doesn't declare one
 }
 
@@ -103,7 +106,14 @@ class Native {
     final raw = await _ch.invokeListMethod<Map>('apps') ?? [];
     return [
       for (final m in raw)
-        App(m['label'] as String, m['pkg'] as String, m['icon'] as Uint8List, (m['cat'] as int?) ?? -1),
+        App(
+          m['label'] as String,
+          m['pkg'] as String,
+          m['icon'] as Uint8List,
+          (m['cat'] as int?) ?? -1,
+          full: m['full'] as Uint8List?,
+          mono: m['mono'] as Uint8List?,
+        ),
     ];
   }
 
@@ -215,6 +225,12 @@ class Native {
   static Future<bool> barOn() async => await _ch.invokeMethod<bool>('barOn') ?? false;
   static Future<void> barSettings() => _ch.invokeMethod('barSettings');
   static Future<void> previewLock() => _ch.invokeMethod('previewLock');
+
+  /// What first-run setup has granted so far: home, overlay, notif, bar, phone, write, secure.
+  static Future<Map<String, bool>> setup() async => (await _ch.invokeMapMethod<String, bool>('setup')) ?? const {};
+  static Future<void> requestHome() => _ch.invokeMethod('requestHome');
+  static Future<void> requestPhone() => _ch.invokeMethod('requestPhone');
+  static Future<void> requestWrite() => _ch.invokeMethod('requestWrite');
 
   /// Screen areas (logical px, l/t/r/b) where the system back swipe stays off.
   static Future<void> gestureExclude(List<Rect> rects) => _ch

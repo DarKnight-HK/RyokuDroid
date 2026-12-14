@@ -613,7 +613,7 @@ class _VaultPageState extends State<VaultPage> {
                 padding: const EdgeInsets.symmetric(vertical: 10),
                 child: Row(
                   children: [
-                    Tinted(icon: a.icon, size: 36),
+                    AppIcon(app: a, size: 36),
                     const SizedBox(width: 14),
                     Expanded(
                       child: Text(a.label, style: R.mono(14, color: p.fg)),

@@ -21,6 +21,13 @@ enum ClockTint { auto, light, accent, gold }
 /// Date under the clock.
 enum DateFmt { none, short, long, numeric, kanji }
 
+/// App icon outline: the system's own, or one cut from the adaptive layers.
+enum IconShape { system, circle, squircle, rounded, square }
+
+/// App icon colours: as made, tinted to the palette, Android-13 themed (the
+/// app's one-colour glyph on a tonal plate), or grey.
+enum IconStyle { original, tinted, themed, grey }
+
 /// Lock screen widgets, drawn top-to-bottom in the user's order.
 const lockWidgetIds = ['seal', 'clock', 'date', 'battery', 'text', 'alarm', 'calendar', 'progress', 'hint'];
 
@@ -72,7 +79,29 @@ class Cfg {
     this.homeWidgets = const ['clock'],
     this.homeStyle = const {},
     this.theme = UiTheme.strata,
+    this.iconShape = IconShape.system,
+    this.iconStyle = IconStyle.original,
+    this.iconScale = 1.0,
+    this.iconOverrides = const {},
   });
+
+  final IconShape iconShape;
+  final IconStyle iconStyle;
+  final double iconScale; // 0.8 … 1.25, on every app icon
+  /// Per app (package): {'label': rename, 'image': path of a picked picture}.
+  final Map<String, dynamic> iconOverrides;
+
+  String? iconLabel(String pkg) => (iconOverrides[pkg] as Map?)?['label'] as String?;
+  String? iconImage(String pkg) => (iconOverrides[pkg] as Map?)?['image'] as String?;
+
+  /// Set (or with null, clear) one part of an app's override.
+  Cfg withIconOverride(String pkg, String key, String? value) {
+    final m = {...iconOverrides};
+    final o = {...((m[pkg] as Map?) ?? const {})};
+    value == null || value.isEmpty ? o.remove(key) : o[key] = value;
+    o.isEmpty ? m.remove(pkg) : m[pkg] = o;
+    return copy(iconOverrides: m);
+  }
 
   /// The interface theme (Settings → Theme). See [withTheme] for what each sets.
   final UiTheme theme;
@@ -89,6 +118,8 @@ class Cfg {
       // clean and current: real icons, glass clocks, nothing decorative
       UiTheme.strata => copy(
         iconTint: 0,
+        iconStyle: IconStyle.original,
+        iconShape: IconShape.system,
         dockLabels: false,
         colorMode: ColorMode.wallpaper,
         clockStyle: ClockStyle.glass,
@@ -100,6 +131,8 @@ class Cfg {
       // the desktop rice: mono, kanji, tinted icons, the seal and the hint
       UiTheme.ryoku => copy(
         iconTint: 1,
+        iconStyle: IconStyle.tinted,
+        iconShape: IconShape.system,
         dockLabels: false,
         colorMode: ColorMode.wallpaper,
         clockStyle: ClockStyle.outline,
@@ -111,6 +144,8 @@ class Cfg {
       // quiet black and white: grey palette, monochrome icons, thin clocks
       UiTheme.mono => copy(
         iconTint: 1,
+        iconStyle: IconStyle.themed,
+        iconShape: IconShape.circle,
         dockLabels: false,
         colorMode: ColorMode.custom,
         seed: 0xFF8E8E8E,
@@ -123,6 +158,8 @@ class Cfg {
       // playful: chunky bubble digits in the accent, labelled dock
       UiTheme.pop => copy(
         iconTint: 0,
+        iconStyle: IconStyle.original,
+        iconShape: IconShape.squircle,
         dockLabels: true,
         colorMode: ColorMode.wallpaper,
         clockStyle: ClockStyle.bubble,
@@ -374,10 +411,18 @@ class Cfg {
     List<String>? homeWidgets,
     Map<String, dynamic>? homeStyle,
     UiTheme? theme,
+    IconShape? iconShape,
+    IconStyle? iconStyle,
+    double? iconScale,
+    Map<String, dynamic>? iconOverrides,
   }) => Cfg(
     homeWidgets: homeWidgets ?? this.homeWidgets,
     homeStyle: homeStyle ?? this.homeStyle,
     theme: theme ?? this.theme,
+    iconShape: iconShape ?? this.iconShape,
+    iconStyle: iconStyle ?? this.iconStyle,
+    iconScale: iconScale ?? this.iconScale,
+    iconOverrides: iconOverrides ?? this.iconOverrides,
     hour24: hour24 ?? this.hour24,
     dateFmt: dateFmt ?? this.dateFmt,
     wallX: wallX ?? this.wallX,
@@ -458,6 +503,10 @@ class Cfg {
     'homeWidgets': homeWidgets,
     'homeStyle': homeStyle,
     'theme': theme.name,
+    'iconShape': iconShape.name,
+    'iconStyle': iconStyle.name,
+    'iconScale': iconScale,
+    'iconOverrides': iconOverrides,
   };
 
   factory Cfg.fromJson(Map<String, dynamic> m) {
@@ -504,6 +553,13 @@ class Cfg {
       homeWidgets: (m['homeWidgets'] as List?)?.cast<String>() ?? d.homeWidgets,
       homeStyle: (m['homeStyle'] as Map?)?.cast<String, dynamic>() ?? d.homeStyle,
       theme: UiTheme.values.asNameMap()[m['theme']] ?? d.theme,
+      iconShape: IconShape.values.asNameMap()[m['iconShape']] ?? d.iconShape,
+      // before styles existed, a tint amount above 0 meant tinted icons
+      iconStyle:
+          IconStyle.values.asNameMap()[m['iconStyle']] ??
+          (((m['iconTint'] as num?) ?? 0) > 0 ? IconStyle.tinted : IconStyle.original),
+      iconScale: (m['iconScale'] as num?)?.toDouble() ?? d.iconScale,
+      iconOverrides: (m['iconOverrides'] as Map?)?.cast<String, dynamic>() ?? d.iconOverrides,
     );
   }
 }
