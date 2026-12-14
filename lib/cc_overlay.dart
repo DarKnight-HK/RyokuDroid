@@ -94,7 +94,7 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
               child: FadeTransition(
                 // opaque early, so the stock shade collapsing underneath never shows through
                 opacity: CurvedAnimation(parent: a, curve: const Interval(0, 0.3)),
-                child: ColoredBox(color: p.bg.withValues(alpha: 0.975)),
+                child: ColoredBox(color: p.bg),
               ),
             ),
           ),

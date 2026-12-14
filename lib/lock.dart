@@ -21,6 +21,8 @@ class LockScreen extends StatefulWidget {
 
 class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final battery = ValueNotifier<(int, bool)>((0, false));
+  final cell = ValueNotifier<(List<Sim>, List<String>)>((const [], const []));
+  final net = ValueNotifier<(String, int)>(('none', 0));
   bool live = false; // nothing decoded until the lock is actually raised
   late final AnimationController drag = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
 
@@ -62,6 +64,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
   /// Screen on: what arrived while it was dark.
   Future<void> _refresh() async {
     battery.value = await Native.battery();
+    Native.cell().then((c) => cell.value = c);
+    Native.net().then((n) => net.value = n);
     if (!await Native.notifAccess()) return;
     final (l, _, _) = await Native.notifs();
     if (mounted) setState(() => notifs = [for (final n in l) if (!n.silent) n]);
@@ -69,13 +73,20 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
 
   /// Recent notifications, like any lock screen: tap to unlock and open.
   Widget _shelf(Pal p) {
-    final shown = notifs.take(3).toList();
+    // one card per app, newest first, like the stock lock screen
+    final groups = <String, List<Notif>>{};
+    for (final n in notifs) {
+      groups.putIfAbsent(n.pkg, () => []).add(n);
+    }
+    final all = groups.values.toList();
+    final shown = all.take(3).toList();
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final n in shown)
+          for (final g in shown)
+            for (final n in [g.first])
             GestureDetector(
               onTap: () {
                 HapticFeedback.selectionClick();
@@ -115,7 +126,9 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                             style: R.sans(14, p.fg, w: FontWeight.w600),
                           ),
                           Text(
-                            Native.showPrivate ? (n.text ?? n.app) : 'Unlock to see',
+                            Native.showPrivate
+                                ? (n.text ?? n.app)
+                                : g.length > 1 ? '${g.length} notifications' : 'Unlock to see',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: R.sans(13, p.fg.withValues(alpha: 0.75)),
@@ -123,12 +136,55 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                         ],
                       ),
                     ),
+                    if (g.length > 1 && Native.showPrivate)
+                      Container(
+                        margin: const EdgeInsets.only(left: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: p.fg.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(99),
+                        ),
+                        child: Text('${g.length}', style: R.sans(12, p.fg, w: FontWeight.w600)),
+                      ),
                   ],
                 ),
               ),
             ),
-          if (notifs.length > shown.length)
-            Text('+${notifs.length - shown.length} more', style: R.sans(12.5, p.muted, w: FontWeight.w600)),
+          if (all.length > shown.length)
+            Text('+${all.length - shown.length} more apps', style: R.sans(12.5, p.muted, w: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+
+  /// What the system status bar shows on any lock screen: carrier, signal, battery.
+  Widget _status(Cfg cfg, Pal p) {
+    final t = R.sans(12.5, p.fg.withValues(alpha: 0.9), w: FontWeight.w600);
+    return SizedBox(
+      height: 22,
+      child: Row(
+        children: [
+          ValueListenableBuilder(
+            valueListenable: cell,
+            builder: (_, c, _) => Text(
+              c.$1.isEmpty ? (net.value.$1 == 'none' ? 'No service' : '') : c.$1.map((s) => s.carrier).where((x) => x.isNotEmpty).join(' | '),
+              style: t,
+            ),
+          ),
+          const Spacer(),
+          if (cfg.barNet)
+            ValueListenableBuilder(
+              valueListenable: cell,
+              builder: (_, c, _) => ValueListenableBuilder(
+                valueListenable: net,
+                builder: (_, n, _) => CellMeter(sims: c.$1, ims: c.$2, wifi: n.$1 == 'wifi'),
+              ),
+            ),
+          const SizedBox(width: 10),
+          ValueListenableBuilder(
+            valueListenable: battery,
+            builder: (_, b, _) => Text('${b.$2 ? '⚡ ' : ''}${b.$1}%', style: t),
+          ),
         ],
       ),
     );
@@ -433,6 +489,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                 position: Tween(begin: Offset.zero, end: const Offset(0, -0.12)).animate(drag),
                 child: Stack(
                   children: [
+                    if (!widget.editing)
+                      Positioned(left: 22, right: 18, top: 0, height: safeTop(context).clamp(30, 60).toDouble(), child: Center(child: _status(cfg, p))),
                     if (!deep) ...cols,
                     if ((!clockBehind || widget.editing) && w.contains('clock'))
                       _free(size, _at(cfg, 'clock')!, item('clock')),
