@@ -172,6 +172,12 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                     _row(
+                      'App drawer',
+                      'List or grid, tabs, frequent apps, A–Z',
+                      leading: Icons.grid_view_rounded,
+                      onTap: () => drawerSheet(context),
+                    ),
+                    _row(
                       'Icons',
                       'Shape, colour, style and size',
                       leading: Icons.apps_rounded,

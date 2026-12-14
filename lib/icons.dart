@@ -252,3 +252,64 @@ Future<void> editIcon(BuildContext context, App a, VoidCallback changed) {
     );
   });
 }
+
+/// How the app drawer is laid out (Settings → App drawer).
+Future<void> drawerSheet(BuildContext context) {
+  return liveSheet<void>(context, (ctx, c) {
+    final p = c.pal;
+    Widget toggle(String title, String sub, bool v, ValueChanged<bool> on) => InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => on(!v),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: R.sans(15.5, p.fg)),
+                  Text(sub, style: R.sans(12.5, p.muted)),
+                ],
+              ),
+            ),
+            Switch(
+              value: v,
+              onChanged: on,
+              activeThumbColor: p.bg,
+              activeTrackColor: p.primary,
+            ),
+          ],
+        ),
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        sheetTitle('App drawer', p),
+        sheetLabel('Layout', p),
+        Seg<int>(
+          items: const {0: 'List', 4: 'Grid · 4', 5: 'Grid · 5'},
+          value: c.drawerGrid ? c.drawerColumns : 0,
+          onPick: (v) => Store.set(v == 0 ? c.copy(drawerGrid: false) : c.copy(drawerGrid: true, drawerColumns: v)),
+        ),
+        const SizedBox(height: 8),
+        if (c.drawerGrid) toggle('Names', 'Under each icon in the grid', c.drawerLabels, (v) => Store.set(c.copy(drawerLabels: v))),
+        toggle('Category tabs', 'Social, Media, Games… along the top', c.drawerTabs, (v) => Store.set(c.copy(drawerTabs: v))),
+        toggle('Frequent apps', 'The apps you open most, first', c.drawerFrequent, (v) => Store.set(c.copy(drawerFrequent: v))),
+        toggle('A–Z strip', 'Slide along it to jump to a letter', c.drawerLetters, (v) => Store.set(c.copy(drawerLetters: v))),
+        const SizedBox(height: 12),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: p.primary,
+            foregroundColor: p.bg,
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+          onPressed: () => Navigator.of(ctx).maybePop(),
+          child: Text('Done', style: R.sans(16, p.bg, w: FontWeight.w600)),
+        ),
+      ],
+    );
+  });
+}

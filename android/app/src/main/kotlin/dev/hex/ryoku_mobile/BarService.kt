@@ -385,6 +385,9 @@ class BarService : AccessibilityService() {
 
     /** [follow]: the finger is still down on the bar and will drive the panel. */
     fun openCc(follow: Boolean = false) {
+        // never over the keyguard, never in the moment it goes away
+        if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
+        if (System.currentTimeMillis() - lockedAt < 1500) return
         val e = (application as RyokuApp).warmCcEngine()
         if (!cc.show(this, e)) return
         ccOver = fg
@@ -601,6 +604,10 @@ class BarService : AccessibilityService() {
                 // the panel follows the finger from the first pixel, like the stock shade
                 MotionEvent.ACTION_DOWN -> {
                     downY = e.rawY; lastY = e.rawY; fired = false
+                    // touches from waking or unlocking (double-tap to wake, the
+                    // keyguard handing over) are not the user reaching for the bar
+                    val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+                    if (locked || System.currentTimeMillis() - lockedAt < 1500) fired = true
                     vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -613,8 +620,9 @@ class BarService : AccessibilityService() {
                     vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
                     val v = (vt?.yVelocity ?: 0f) / d
                     vt?.recycle(); vt = null
-                    if (!fired) openCc() // a tap opens it fully
-                    else RyokuApp.ccChannel?.invokeMethod("ccDragEnd", v.toDouble())
+                    // a tap opens it fully; a touch the system cancelled is no tap
+                    if (!fired) { if (e.actionMasked == MotionEvent.ACTION_UP) openCc() }
+                    else if (cc.showing) RyokuApp.ccChannel?.invokeMethod("ccDragEnd", v.toDouble())
                     fired = true
                 }
             }

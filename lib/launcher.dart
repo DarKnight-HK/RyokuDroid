@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'native.dart';
+import 'settings.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -126,10 +127,14 @@ class LauncherState extends State<Launcher> {
             if (cats[i].ids.contains(a.cat)) a,
         ];
 
+  // tabs off: one page, every app
   List<int> get _visibleCats => [
-    for (var i = 0; i < cats.length; i++)
+    for (var i = 0; i < (Store.cfg.value.drawerTabs ? cats.length : 1); i++)
       if (i == 0 || _inCat(i).isNotEmpty) i,
   ];
+
+  /// One grid row's height, from the icon size and whether names show.
+  static double gridH(Cfg c) => 52 * c.iconScale + (c.drawerLabels ? 34 : 18);
 
   String _letter(App a) {
     final c = a.label.isEmpty ? '#' : a.label[0].toUpperCase();
@@ -144,8 +149,10 @@ class LauncherState extends State<Launcher> {
     setState(() => scrub = l);
     final idx = list.indexWhere((a) => _letter(a) == l);
     final sc = _scroll(page);
-    final freqH = page == 0 && widget.frequent.isNotEmpty ? _freqH : 0.0;
-    if (idx >= 0 && sc.hasClients) sc.jumpTo((freqH + idx * rowH).clamp(0, sc.position.maxScrollExtent));
+    final c = Store.cfg.value;
+    final freqH = page == 0 && widget.frequent.isNotEmpty && c.drawerFrequent ? _freqH : 0.0;
+    final y = c.drawerGrid ? (idx ~/ c.drawerColumns) * gridH(c) : idx * rowH;
+    if (idx >= 0 && sc.hasClients) sc.jumpTo((freqH + y).clamp(0, sc.position.maxScrollExtent));
   }
 
   static const _freqH = 112.0;
@@ -190,7 +197,7 @@ class LauncherState extends State<Launcher> {
                   const SizedBox(height: 12),
                   if (searching)
                     Row(children: [Eyebrow('search · $q')])
-                  else
+                  else if (Store.cfg.value.drawerTabs)
                     SizedBox(
                       height: 34,
                       child: ListView(
@@ -259,7 +266,7 @@ class LauncherState extends State<Launcher> {
                     ),
             ),
           ),
-          if (!searching) _letterStrip(p),
+          if (!searching && Store.cfg.value.drawerLetters) _letterStrip(p),
           const SizedBox(height: 8),
           _search(p),
         ],
@@ -269,18 +276,62 @@ class LauncherState extends State<Launcher> {
 
   Widget _page(Pal p, int i) {
     final list = _inCat(i);
-    final showFreq = i == 0 && widget.frequent.isNotEmpty;
+    final c = Store.cfg.value;
+    final showFreq = i == 0 && widget.frequent.isNotEmpty && c.drawerFrequent;
+    final cols = c.drawerColumns.clamp(3, 6).toInt();
+    // a grid is laid out as rows of [cols], every row the same height, so
+    // the A–Z strip can jump straight to a letter
+    final rows = c.drawerGrid ? (list.length + cols - 1) ~/ cols : list.length;
     return Stack(
       children: [
         ListView.builder(
           controller: _scroll(i),
           physics: const ClampingScrollPhysics(),
           padding: EdgeInsets.zero,
-          itemCount: list.length + (showFreq ? 1 : 0),
+          itemCount: rows + (showFreq ? 1 : 0),
           itemBuilder: (_, k) {
             if (showFreq && k == 0) return _frequent(p);
-            final a = list[k - (showFreq ? 1 : 0)];
-            return _Row(app: a, onTap: () => widget.onLaunch(a), onLong: () => widget.onMenu(a));
+            final r = k - (showFreq ? 1 : 0);
+            if (!c.drawerGrid) {
+              final a = list[r];
+              return _Row(app: a, onTap: () => widget.onLaunch(a), onLong: () => widget.onMenu(a));
+            }
+            return SizedBox(
+              height: gridH(c),
+              child: Row(
+                children: [
+                  for (var j = r * cols; j < r * cols + cols; j++)
+                    Expanded(
+                      child: j >= list.length
+                          ? const SizedBox()
+                          : GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => widget.onLaunch(list[j]),
+                              onLongPress: () => widget.onMenu(list[j]),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  AppIcon(app: list[j], size: 52),
+                                  if (c.drawerLabels) ...[
+                                    const SizedBox(height: 6),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                                      child: Text(
+                                        list[j].label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.center,
+                                        style: R.mono(11, color: p.fg.withValues(alpha: 0.9)),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                    ),
+                ],
+              ),
+            );
           },
         ),
         // big letter while scrubbing

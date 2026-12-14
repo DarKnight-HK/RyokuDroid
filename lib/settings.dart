@@ -84,7 +84,21 @@ class Cfg {
     this.iconScale = 1.0,
     this.iconOverrides = const {},
     this.iconColor = 'accent',
+    this.drawerGrid = false,
+    this.drawerColumns = 4,
+    this.drawerLabels = true,
+    this.drawerTabs = true,
+    this.drawerFrequent = true,
+    this.drawerLetters = true,
   });
+
+  // the app drawer's layout (Settings → App drawer)
+  final bool drawerGrid; // a grid of icons, else a list with names
+  final int drawerColumns; // grid: 4 or 5
+  final bool drawerLabels; // grid: names under icons
+  final bool drawerTabs; // category tabs (Social, Media, …)
+  final bool drawerFrequent; // the frequent apps row on top
+  final bool drawerLetters; // the A–Z strip
 
   /// The colour themed and tinted icons take: one of the wallpaper's own
   /// ('accent', 'second', 'soft') or a fixed one as '#rrggbb'.
@@ -427,6 +441,12 @@ class Cfg {
     double? iconScale,
     Map<String, dynamic>? iconOverrides,
     String? iconColor,
+    bool? drawerGrid,
+    int? drawerColumns,
+    bool? drawerLabels,
+    bool? drawerTabs,
+    bool? drawerFrequent,
+    bool? drawerLetters,
   }) => Cfg(
     homeWidgets: homeWidgets ?? this.homeWidgets,
     homeStyle: homeStyle ?? this.homeStyle,
@@ -436,6 +456,12 @@ class Cfg {
     iconScale: iconScale ?? this.iconScale,
     iconOverrides: iconOverrides ?? this.iconOverrides,
     iconColor: iconColor ?? this.iconColor,
+    drawerGrid: drawerGrid ?? this.drawerGrid,
+    drawerColumns: drawerColumns ?? this.drawerColumns,
+    drawerLabels: drawerLabels ?? this.drawerLabels,
+    drawerTabs: drawerTabs ?? this.drawerTabs,
+    drawerFrequent: drawerFrequent ?? this.drawerFrequent,
+    drawerLetters: drawerLetters ?? this.drawerLetters,
     hour24: hour24 ?? this.hour24,
     dateFmt: dateFmt ?? this.dateFmt,
     wallX: wallX ?? this.wallX,
@@ -521,6 +547,12 @@ class Cfg {
     'iconScale': iconScale,
     'iconOverrides': iconOverrides,
     'iconColor': iconColor,
+    'drawerGrid': drawerGrid,
+    'drawerColumns': drawerColumns,
+    'drawerLabels': drawerLabels,
+    'drawerTabs': drawerTabs,
+    'drawerFrequent': drawerFrequent,
+    'drawerLetters': drawerLetters,
   };
 
   factory Cfg.fromJson(Map<String, dynamic> m) {
@@ -575,6 +607,12 @@ class Cfg {
       iconScale: (m['iconScale'] as num?)?.toDouble() ?? d.iconScale,
       iconOverrides: (m['iconOverrides'] as Map?)?.cast<String, dynamic>() ?? d.iconOverrides,
       iconColor: m['iconColor'] as String? ?? d.iconColor,
+      drawerGrid: m['drawerGrid'] as bool? ?? d.drawerGrid,
+      drawerColumns: (m['drawerColumns'] as num?)?.toInt() ?? d.drawerColumns,
+      drawerLabels: m['drawerLabels'] as bool? ?? d.drawerLabels,
+      drawerTabs: m['drawerTabs'] as bool? ?? d.drawerTabs,
+      drawerFrequent: m['drawerFrequent'] as bool? ?? d.drawerFrequent,
+      drawerLetters: m['drawerLetters'] as bool? ?? d.drawerLetters,
     );
   }
 }
