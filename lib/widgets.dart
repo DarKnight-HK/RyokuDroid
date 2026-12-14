@@ -193,8 +193,9 @@ String dateLine(DateTime n) =>
     '${weekdayEn[n.weekday - 1]} · ${n.day.toString().padLeft(2, '0')} ${monthsEn[n.month - 1]}';
 
 class BigClock extends StatelessWidget {
-  const BigClock({super.key, required this.style, this.scale = 1, this.date = true, this.opts, this.lum});
+  const BigClock({super.key, required this.style, this.scale = 1, this.date = true, this.opts, this.lum, this.dateLum});
   final ClockStyle style;
+  final double? dateLum; // the same for the date line, which may sit over another part of the wall
   final double? lum; // wallpaper lightness behind: dark ink on a bright ground (glass digits excepted)
   final double scale;
   final bool date; // the date line under it (previews leave it off)
@@ -205,7 +206,7 @@ class BigClock extends StatelessWidget {
     final base = Pal.of(context);
     // glass is made of the wallpaper and reads on any ground; ink faces and
     // every date line turn dark over a bright one
-    final p = base.inkFor(lum);
+    final p = base.inkFor(lum), pd = base.inkFor(dateLum ?? lum);
     // every style centred and shrunk to fit: big sizes never spill off-screen
     return ValueListenableBuilder(
       valueListenable: Clock.now,
@@ -228,9 +229,9 @@ class BigClock extends StatelessWidget {
                     children: [
                       Text(
                         f == DateFmt.kanji ? dateText : shortDate(n),
-                        style: R.sans(21 * scale, p.fg.withValues(alpha: 0.95), w: FontWeight.w600).copyWith(
+                        style: R.sans(21 * scale, pd.fg.withValues(alpha: 0.95), w: FontWeight.w600).copyWith(
                           height: 1,
-                          shadows: [Shadow(color: p.bg.withValues(alpha: 0.45), blurRadius: 12)],
+                          shadows: [Shadow(color: pd.bg.withValues(alpha: 0.45), blurRadius: 12)],
                         ),
                       ),
                       SizedBox(height: 12 * scale),
@@ -245,8 +246,8 @@ class BigClock extends StatelessWidget {
                       InkText(
                         formatDate(n, f),
                         letters: true,
-                        style: (f == DateFmt.kanji ? R.jp(18 * scale, color: p.fg) : R.eyebrow(p.fg, 1.3 * scale))
-                            .copyWith(shadows: [Shadow(color: p.bg.withValues(alpha: 0.7), blurRadius: 10)]),
+                        style: (f == DateFmt.kanji ? R.jp(18 * scale, color: pd.fg) : R.eyebrow(pd.fg, 1.3 * scale))
+                            .copyWith(shadows: [Shadow(color: pd.bg.withValues(alpha: 0.7), blurRadius: 10)]),
                       ),
                     ],
                   ),

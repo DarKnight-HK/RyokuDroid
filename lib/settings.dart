@@ -207,7 +207,29 @@ class Cfg {
     return v[((v.length - 1) * 0.75).round()];
   }
 
-  bool clockBuried(double y, double h, {double x = 0.5, double w = 0.7, Size screen = const Size(1, 2)}) {
+  /// Wallpaper lightness behind a clock's digits and behind its date line
+  /// (above the time for glass, under it otherwise), which can differ a lot:
+  /// a date over dark space above digits over bright cloud.
+  ({double? face, double? date}) clockLum(ClockStyle s, double y, double h, {double x = 0.5, double w = 0.7, Size screen = const Size(1, 2)}) {
+    final band = (h * 0.16).clamp(0.015, 0.04);
+    return (
+      face: wallLumAt(y, h, x: x, w: w, screen: screen),
+      date: wallLumAt(s == ClockStyle.glass ? y : y + h - band, band, x: x, w: w * 0.7, screen: screen),
+    );
+  }
+
+  /// Does a line of the date sit under the clock's digits (where the subject
+  /// may rise into it)? Glass writes it above instead.
+  bool dateUnder(ClockStyle s) => s != ClockStyle.glass && (s == ClockStyle.minimal || dateFmt != DateFmt.none);
+
+  bool clockBuried(
+    double y,
+    double h, {
+    double x = 0.5,
+    double w = 0.7,
+    Size screen = const Size(1, 2),
+    bool dateBelow = false,
+  }) {
     final g = subjectRows;
     if (g.length != 401) {
       if (g.isEmpty) return false;
@@ -224,15 +246,19 @@ class Cfg {
     // when the upper part of a digit, or most of the clock, is hidden does
     // the clock come forward.
     final rt = r0 + ((r1 - r0) * 0.4).ceil().clamp(1, r1 - r0);
+    // a date line along the bottom has no top half to spare: it must be clear
+    final rb = r1 - ((r1 - r0) * 0.22).ceil().clamp(1, r1 - r0);
     var sum = 0.0;
     for (var c = c0; c < c1; c++) {
-      var top = 0.0, all = 0.0;
+      var top = 0.0, all = 0.0, bottom = 0.0;
       for (var r = r0; r < r1; r++) {
         final cell = g[r * cols + c];
         all += cell;
         if (r < rt) top += cell;
+        if (r >= rb) bottom += cell;
       }
       if (top / (rt - r0) > 0.35) return true;
+      if (dateBelow && bottom / (r1 - rb) > 0.3) return true;
       sum += all / (r1 - r0);
     }
     return sum / (c1 - c0) > 0.6;

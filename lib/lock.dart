@@ -275,6 +275,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                     x: clockAt.dx,
                     w: _clockBox == null ? (0.75 * clockScale).clamp(0.3, 0.95) : _clockBox!.width / size.width,
                     screen: size,
+                    dateBelow: cfg.dateUnder(cfg.lockClockStyle),
                   ));
               final fade = ReverseAnimation(drag);
               final clockTop = size.height * clockAt.dy;
@@ -285,8 +286,9 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
 
               // how bright the wall is behind each one, so bare text can turn dark
               final clockW = _clockBox == null ? 0.7 : _clockBox!.width / size.width;
+              final clockLum = cfg.clockLum(cfg.lockClockStyle, clockAt.dy, clockH / size.height, x: clockAt.dx, w: clockW, screen: size);
               double? lumOf(String id) {
-                if (id == 'clock') return cfg.wallLumAt(clockAt.dy, clockH / size.height, x: clockAt.dx, w: clockW, screen: size);
+                if (id == 'clock') return clockLum.face;
                 final at = _at(cfg, id);
                 if (at != null) return cfg.wallLumAt(at.dy, 0.06, x: at.dx, w: 0.45, screen: size);
                 // flowing above or below the clock
@@ -305,6 +307,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                   scale: canvas.liveScale[id],
                   stretch: canvas.liveStretch[id],
                   lum: lumOf(id),
+                  dateLum: id == 'clock' ? clockLum.date : null,
                 ),
               );
               return _scene(context, cfg, p, size, pad, w, clockBehind, fade, clockTop, clockH, before, after, item);
@@ -431,12 +434,23 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                         left: 0,
                         right: 0,
                         bottom: pad.bottom + 22,
-                        child: Column(
-                          children: [
-                            Text('↑', style: R.mono(16, color: p.primary)),
-                            const SizedBox(height: 6),
-                            Text('SWIPE · 解錠', style: R.eyebrow(p.muted).copyWith(fontFamilyFallback: const ['Jp'])),
-                          ],
+                        // over a bright floor (fire, sand, snow) the hint turns dark
+                        child: Builder(
+                          builder: (context) {
+                            final q = p.inkFor(cfg.wallLumAt(1 - (pad.bottom + 70) / size.height, 0.04, w: 0.4, screen: size));
+                            final glow = [Shadow(color: q.bg.withValues(alpha: 0.6), blurRadius: 10)];
+                            return Column(
+                              children: [
+                                Text('↑', style: R.mono(16, color: q.primary).copyWith(shadows: glow)),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'SWIPE · 解錠',
+                                  style: R.eyebrow(q.fg.withValues(alpha: 0.85))
+                                      .copyWith(fontFamilyFallback: const ['Jp'], shadows: glow),
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ),
                   ],

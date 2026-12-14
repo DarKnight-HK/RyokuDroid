@@ -881,12 +881,23 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
       x: at.dx,
       w: _clockBox == null ? (0.75 * sc).clamp(0.3, 0.95) : _clockBox!.width / size.width,
       screen: size,
+      dateBelow: cfg.dateUnder(cfg.clockStyle),
     );
   }
 
   /// A home widget at its spot: centred on x, fading out as the pages slide.
   Widget _placed(Cfg cfg, Size size, String id) {
     final at = canvas.live[id] ?? cfg.placeOf(id, home: true) ?? const Offset(0.5, 0.3);
+    final clockLum = id != 'clock'
+        ? null
+        : cfg.clockLum(
+            cfg.clockStyle,
+            at.dy,
+            (_clockBox?.height ?? 120) / size.height,
+            x: at.dx,
+            w: (_clockBox?.width ?? size.width * 0.7) / size.width,
+            screen: size,
+          );
     return Positioned(
       left: at.dx * size.width,
       top: at.dy * size.height,
@@ -910,15 +921,8 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                     home: true,
                     scale: canvas.liveScale[id],
                     stretch: canvas.liveStretch[id],
-                    lum: id == 'clock'
-                        ? cfg.wallLumAt(
-                            at.dy,
-                            (_clockBox?.height ?? 120) / size.height,
-                            x: at.dx,
-                            w: (_clockBox?.width ?? size.width * 0.7) / size.width,
-                            screen: size,
-                          )
-                        : cfg.wallLumAt(at.dy, 0.06, x: at.dx, w: 0.45, screen: size),
+                    lum: id == 'clock' ? clockLum?.face : cfg.wallLumAt(at.dy, 0.06, x: at.dx, w: 0.45, screen: size),
+                    dateLum: clockLum?.date,
                   ),
                 ),
               ),
@@ -1176,7 +1180,12 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
       children: [
         ValueListenableBuilder(
           valueListenable: page,
-          builder: (_, pg, _) => Row(
+          // a soft pill under the numbers, so they read over any wallpaper
+          builder: (_, pg, _) => Container(
+            padding: const EdgeInsets.fromLTRB(4, 3, 0, 3),
+            decoration: BoxDecoration(color: p.bg.withValues(alpha: 0.38), borderRadius: BorderRadius.circular(8)),
+            child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
               for (var i = 0; i < pages; i++)
                 DragTarget<String>(
@@ -1217,10 +1226,12 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                   behavior: HitTestBehavior.opaque,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(6, 4, 10, 4),
-                    child: Text('+', style: R.mono(13, color: p.muted.withValues(alpha: 0.6))),
+                    child: Text('+', style: R.mono(13, color: p.muted.withValues(alpha: 0.8))),
                   ),
                 ),
+              if (ws.length >= 5) const SizedBox(width: 4),
             ],
+          ),
           ),
         ),
       ],

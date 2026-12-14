@@ -56,13 +56,14 @@ Pal widgetPal(Cfg cfg, String id, {required bool home}) {
 
 /// One widget as drawn, the box exactly its content: card or bare, tint, size.
 class WidgetFace extends StatelessWidget {
-  const WidgetFace({super.key, required this.id, required this.cfg, required this.home, this.scale, this.stretch, this.lum});
+  const WidgetFace({super.key, required this.id, required this.cfg, required this.home, this.scale, this.stretch, this.lum, this.dateLum});
   final String id;
   final Cfg cfg;
   final bool home;
   final double? scale; // live size while pinching; else the saved one
   final Offset? stretch; // live width/height stretch while pulling an edge
   final double? lum; // how bright the wallpaper is behind it: bare faces turn to dark ink
+  final double? dateLum; // clock only: behind its date line
 
   @override
   Widget build(BuildContext context) {
@@ -75,7 +76,7 @@ class WidgetFace extends StatelessWidget {
     final s = scale ?? cfg.wScale(id, home: home);
     if (id == 'clock') {
       final style = home ? cfg.clockStyle : cfg.lockClockStyle;
-      return BigClock(style: style, scale: cfg.clockScale * s, opts: cfg.styles(home: home)['clock'] as Map?, lum: lum);
+      return BigClock(style: style, scale: cfg.clockScale * s, opts: cfg.styles(home: home)['clock'] as Map?, lum: lum, dateLum: dateLum);
     }
     final card = cfg.wCard(id, home: home);
     // a card brings its own dark ground; bare text takes the wallpaper's
