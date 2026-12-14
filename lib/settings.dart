@@ -143,6 +143,9 @@ class Cfg {
     return home ? copy(homeStyle: all) : copy(lockStyle: all);
   }
 
+  /// Clock stays behind the subject even when that hides part of the digits.
+  bool clockAlwaysBehind({bool home = false}) => _st('clock', home)?['behind'] as bool? ?? false;
+
   /// Size of the clock as drawn: its own size knob times the widget scale.
   double clockSize({bool home = false}) => clockScale * wScale('clock', home: home);
   final ClockStyle lockClockStyle;
@@ -195,7 +198,7 @@ class Cfg {
     // time stays readable as long as the top of every digit is clear. Only
     // when the upper part of a digit, or most of the clock, is hidden does
     // the clock come forward.
-    final rt = r0 + ((r1 - r0) * 0.55).ceil().clamp(1, r1 - r0);
+    final rt = r0 + ((r1 - r0) * 0.4).ceil().clamp(1, r1 - r0);
     var sum = 0.0;
     for (var c = c0; c < c1; c++) {
       var top = 0.0, all = 0.0;
@@ -204,10 +207,10 @@ class Cfg {
         all += cell;
         if (r < rt) top += cell;
       }
-      if (top / (rt - r0) > 0.3) return true;
+      if (top / (rt - r0) > 0.35) return true;
       sum += all / (r1 - r0);
     }
-    return sum / (c1 - c0) > 0.5;
+    return sum / (c1 - c0) > 0.6;
   }
 
   /// Grid data predates the 40×10 format.

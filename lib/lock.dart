@@ -269,13 +269,13 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                   !widget.editing &&
                   cfg.lockDepth &&
                   w.contains('clock') &&
-                  !cfg.clockBuried(
+                  (cfg.clockAlwaysBehind() || !cfg.clockBuried(
                     clockAt.dy,
                     clockH / size.height,
                     x: clockAt.dx,
                     w: _clockBox == null ? (0.75 * clockScale).clamp(0.3, 0.95) : _clockBox!.width / size.width,
                     screen: size,
-                  );
+                  ));
               final fade = ReverseAnimation(drag);
               final clockTop = size.height * clockAt.dy;
               final ci = w.indexOf('clock');

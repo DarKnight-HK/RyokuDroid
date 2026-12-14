@@ -73,7 +73,11 @@ class WidgetFace extends StatelessWidget {
   Widget _face(BuildContext context) {
     final s = scale ?? cfg.wScale(id, home: home);
     if (id == 'clock') {
-      return BigClock(style: home ? cfg.clockStyle : cfg.lockClockStyle, scale: cfg.clockScale * s);
+      return BigClock(
+        style: home ? cfg.clockStyle : cfg.lockClockStyle,
+        scale: cfg.clockScale * s,
+        opts: cfg.styles(home: home)['clock'] as Map?,
+      );
     }
     final tp = widgetPal(cfg, id, home: home);
     if (id == 'seal') return Scaled(scale: s, child: Seal(size: 34, color: tp.primary));

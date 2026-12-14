@@ -2,6 +2,7 @@ import 'dart:math';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'dart:ui' show DisplayFeatureType;
 
 import 'package:flutter/material.dart';
@@ -192,10 +193,11 @@ String dateLine(DateTime n) =>
     '${weekdayEn[n.weekday - 1]} · ${n.day.toString().padLeft(2, '0')} ${monthsEn[n.month - 1]}';
 
 class BigClock extends StatelessWidget {
-  const BigClock({super.key, required this.style, this.scale = 1, this.date = true});
+  const BigClock({super.key, required this.style, this.scale = 1, this.date = true, this.opts});
   final ClockStyle style;
   final double scale;
   final bool date; // the date line under it (previews leave it off)
+  final Map? opts; // the clock's own look (glass: material, weight, transparency)
 
   @override
   Widget build(BuildContext context) {
@@ -220,20 +222,14 @@ class BigClock extends StatelessWidget {
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      InkText(
-                        dateText,
-                        letters: true,
-                        style: TextStyle(
-                          fontFamily: 'Tall',
-                          fontSize: 26 * scale,
+                      Text(
+                        f == DateFmt.kanji ? dateText : shortDate(n),
+                        style: R.sans(21 * scale, p.fg.withValues(alpha: 0.95), w: FontWeight.w600).copyWith(
                           height: 1,
-                          letterSpacing: 0.5 * scale,
-                          color: p.fg.withValues(alpha: 0.9),
-                          fontVariations: const [FontVariation('wght', 500)],
-                          shadows: [Shadow(color: p.bg.withValues(alpha: 0.5), blurRadius: 12)],
+                          shadows: [Shadow(color: p.bg.withValues(alpha: 0.45), blurRadius: 12)],
                         ),
                       ),
-                      SizedBox(height: 10 * scale),
+                      SizedBox(height: 12 * scale),
                       face,
                     ],
                   )
@@ -393,7 +389,7 @@ class BigClock extends StatelessWidget {
               ],
             );
           case ClockStyle.glass:
-            return _Glass('$hh:$mm', 200 * scale, main, accent, p.bg, cfg.clockGlow);
+            return GlassTime(now: n, hh: hh, mm: mm, size: 190 * scale, main: main, shade: p.bg, glow: cfg.clockGlow, look: GlassLook.of(opts));
           case ClockStyle.minimal:
             return Column(
               mainAxisSize: MainAxisSize.min,
@@ -415,75 +411,366 @@ class BigClock extends StatelessWidget {
   }
 }
 
-/// Tall condensed numerals filled like glass: translucent, lit from the top,
-/// a sheen across, a thin bright rim, so the wallpaper shows through them.
-class _Glass extends StatelessWidget {
-  const _Glass(this.text, this.size, this.main, this.accent, this.shade, this.glow);
-  final String text;
+/// "Mon 14 Dec", the way the classic lock screen writes it above the time.
+String shortDate(DateTime n) {
+  String t(String s) => s[0] + s.substring(1).toLowerCase();
+  return '${t(weekdayEn[n.weekday - 1])} ${n.day} ${t(monthsEn[n.month - 1])}';
+}
+
+/// The glass clock's own look, kept in the clock's style map.
+class GlassLook {
+  const GlassLook({this.glass = true, this.weight = 300, this.clear = 0.55});
+  final bool glass; // glass shows the wallpaper through; solid is an opaque tint
+  final double weight; // 200..700
+  final double clear; // glass transparency, 0 frosted .. 1 clear
+
+  factory GlassLook.of(Map? m) => GlassLook(
+    glass: m?['glass'] as bool? ?? true,
+    weight: (m?['wght'] as num?)?.toDouble() ?? 300,
+    clear: (m?['clear'] as num?)?.toDouble() ?? 0.55,
+  );
+}
+
+/// A small decode of the wallpaper for glass to show through. Upscaled, it is
+/// already soft, like the wall seen through frosted glass; one tiny texture.
+class WallSample {
+  static final image = ValueNotifier<ui.Image?>(null);
+  static String? _key;
+  static ImageStream? _stream;
+  static ImageStreamListener? _listener;
+
+  static void load(Cfg c) {
+    final key = c.wall ?? '<bundled>';
+    if (key == _key) return;
+    _key = key;
+    if (_listener != null) _stream?.removeListener(_listener!);
+    _stream = wallImage(c, w: 260).resolve(ImageConfiguration.empty);
+    _listener = ImageStreamListener((info, _) => image.value = info.image);
+    _stream!.addListener(_listener!);
+  }
+}
+
+/// Tall glass numerals. Each digit rolls on its own when it changes, like
+/// numbers do across the system: the old one rises and fades out through a
+/// blur while the new one comes up from below; unchanged digits keep still.
+class GlassTime extends StatefulWidget {
+  const GlassTime({
+    super.key,
+    required this.now,
+    required this.hh,
+    required this.mm,
+    required this.size,
+    required this.main,
+    required this.shade,
+    required this.glow,
+    required this.look,
+  });
+  final DateTime now;
+  final String hh, mm;
   final double size;
-  final Color main, accent, shade;
+  final Color main, shade;
   final bool glow;
+  final GlassLook look;
+
+  @override
+  State<GlassTime> createState() => _GlassTimeState();
+}
+
+class _GlassTimeState extends State<GlassTime> {
+  bool _animate = false;
+
+  @override
+  void didUpdateWidget(GlassTime old) {
+    super.didUpdateWidget(old);
+    // a minute ticking over rolls; a jump (screen was off, time changed) doesn't
+    final d = widget.now.difference(old.now).inSeconds;
+    _animate = d > 0 && d <= 90;
+  }
 
   @override
   Widget build(BuildContext context) {
-    TextStyle st({Color? color, Paint? fg, List<Shadow>? shadows}) => TextStyle(
+    final w = widget;
+    final scaler = MediaQuery.textScalerOf(context);
+    final fs = scaler.scale(w.size);
+    final style = TextStyle(
       fontFamily: 'Tall',
-      fontSize: size,
+      fontSize: w.size,
       height: 1,
-      letterSpacing: -size * 0.012,
-      fontVariations: const [FontVariation('wght', 420)],
-      color: fg == null ? color : null,
-      foreground: fg,
-      shadows: shadows,
+      fontVariations: [FontVariation('wght', w.look.weight)],
+      color: Colors.white,
     );
-    Widget digits(TextStyle s) => InkText(text, style: s);
-    Widget lit(Shader Function(Rect) shader, BlendMode mode) => ShaderMask(
-      blendMode: mode,
-      shaderCallback: shader,
-      child: digits(st(color: Colors.white)),
-    );
-    final light = Color.lerp(main, Colors.white, 0.55)!;
-    return Stack(
-      children: [
-        // soft shadow under the glass, so it lifts off bright walls
-        if (glow) digits(st(color: Colors.transparent, shadows: [Shadow(color: shade.withValues(alpha: 0.35), blurRadius: size * 0.12)])),
-        // the body: bright at the top, tinted, thinning to see-through
-        lit(
-          (r) => LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              light.withValues(alpha: 0.92),
-              main.withValues(alpha: 0.72),
-              accent.withValues(alpha: 0.5),
-              main.withValues(alpha: 0.62),
-            ],
-            stops: const [0, 0.35, 0.7, 1],
-          ).createShader(r),
-          BlendMode.srcIn,
-        ),
-        // a diagonal sheen, like light across curved glass
-        lit(
-          (r) => LinearGradient(
-            begin: const Alignment(-1, -0.6),
-            end: const Alignment(1, 0.6),
-            colors: [Colors.transparent, Colors.white.withValues(alpha: 0.38), Colors.transparent],
-            stops: const [0.3, 0.46, 0.62],
-          ).createShader(r),
-          BlendMode.srcIn,
-        ),
-        // the rim
-        digits(
-          st(
-            fg: Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = max(1, size * 0.006)
-              ..color = Colors.white.withValues(alpha: 0.5),
+    final cfg = Store.cfg.value;
+    WallSample.load(cfg);
+    final h = fs * (0.817 + 0.009); // digit ink height
+    final widths = <String, double>{};
+    double widthOf(String ch) => widths.putIfAbsent(ch, () {
+      final tp = TextPainter(
+        text: TextSpan(text: ch, style: style),
+        textDirection: TextDirection.ltr,
+        textScaler: scaler,
+      )..layout();
+      final v = tp.width - 2 * 0.03 * fs;
+      tp.dispose();
+      return v;
+    });
+    final rim = max(1.0, fs * 0.0075);
+    final dot = fs * (0.045 + w.look.weight / 700 * 0.05);
+
+    // one glyph, as glass or solid
+    Widget glyph(String ch) {
+      Widget shape({Color? fill, Paint? stroke, List<Shadow>? shadows}) => ch == ':'
+          ? CustomPaint(
+              size: Size(dot * 2.4, h),
+              painter: _Dots(dot, fill, stroke, shadows),
+            )
+          : InkText(ch, style: style.copyWith(color: stroke == null ? fill : null, foreground: stroke, shadows: shadows));
+      Widget masked(Shader Function(Rect) shader, Widget child) =>
+          ShaderMask(blendMode: BlendMode.srcIn, shaderCallback: shader, child: child);
+      final white = shape(fill: Colors.white);
+      final look = w.look;
+      final frost = 1 - look.clear;
+      return Stack(
+        children: [
+          if (w.glow)
+            shape(
+              fill: Colors.transparent,
+              shadows: [Shadow(color: w.shade.withValues(alpha: 0.28), blurRadius: fs * 0.07, offset: Offset(0, fs * 0.015))],
+            ),
+          if (look.glass) ...[
+            // the wallpaper behind, lensed through the glyph
+            ValueListenableBuilder(
+              valueListenable: WallSample.image,
+              builder: (context, img, _) => img == null
+                  // wallpaper not decoded yet: a plain tint for that first frame
+                  ? masked(
+                      (r) => LinearGradient(colors: [w.main.withValues(alpha: 0.35), w.main.withValues(alpha: 0.2)]).createShader(r),
+                      white,
+                    )
+                  : Builder(
+                      builder: (ctx) => masked(
+                        (r) =>
+                            _wallShader(ctx, r, img, cfg) ??
+                            LinearGradient(colors: [w.main.withValues(alpha: 0.35), w.main.withValues(alpha: 0.2)]).createShader(r),
+                        white,
+                      ),
+                    ),
+            ),
+            // frost: a milky haze, thicker at the top where light enters
+            masked(
+              (r) => LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color.lerp(Colors.white, w.main, 0.25)!.withValues(alpha: 0.12 + 0.55 * frost),
+                  Color.lerp(Colors.white, w.main, 0.45)!.withValues(alpha: 0.06 + 0.35 * frost),
+                ],
+              ).createShader(r),
+              white,
+            ),
+          ] else
+            masked(
+              (r) => LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color.lerp(w.main, Colors.white, 0.72)!,
+                  Color.lerp(w.main, Colors.white, 0.5)!,
+                ],
+              ).createShader(r),
+              white,
+            ),
+          // the rim: lit from the top left, a glint low on the right
+          masked(
+            (r) => LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [
+                Colors.white.withValues(alpha: look.glass ? 0.95 : 0.6),
+                Colors.white.withValues(alpha: look.glass ? 0.28 : 0.1),
+                Colors.white.withValues(alpha: look.glass ? 0.7 : 0.35),
+              ],
+              stops: const [0, 0.55, 1],
+            ).createShader(r),
+            shape(
+              stroke: Paint()
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = rim
+                ..color = Colors.white,
+            ),
           ),
+        ],
+      );
+    }
+
+    final chars = '${w.hh}:${w.mm}'.split('');
+    final gap = fs * 0.025;
+    return RepaintBoundary(
+      // taller than the font draws them: the classic lock screen proportions
+      child: Stretched(
+        sx: 1,
+        sy: 1.3,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < chars.length; i++) ...[
+              if (i > 0) SizedBox(width: gap),
+              // keyed from the right: minutes stay minutes when the hour gains a digit
+              _Roll(
+                key: ValueKey(chars.length - i),
+                ch: chars[i],
+                animate: _animate,
+                height: h,
+                widthOf: (c) => c == ':' ? dot * 2.4 : widthOf(c),
+                face: glyph,
+              ),
+            ],
+          ],
         ),
-      ],
+      ),
     );
   }
+
+  /// The wallpaper as drawn on screen, mapped into this glyph's own space and
+  /// magnified a little about it, like a lens. Null until laid out.
+  Shader? _wallShader(BuildContext ctx, Rect bounds, ui.Image img, Cfg cfg) {
+    final ro = ctx.findRenderObject();
+    if (ro is! RenderBox || !ro.attached) return null;
+    final screen = MediaQuery.sizeOf(ctx);
+    final toScreen = ro.getTransformTo(null);
+    final inv = Matrix4.tryInvert(toScreen);
+    if (inv == null) return null;
+    final iw = img.width.toDouble(), ih = img.height.toDouble();
+    final c = max(screen.width / iw, screen.height / ih);
+    final ox = (screen.width - iw * c) * (cfg.wallX + 1) / 2, oy = (screen.height - ih * c) * (cfg.wallY + 1) / 2;
+    final over = 1 + 2 * (22 * cfg.parallax + 0.025 * screen.width + 6) / screen.width;
+    final k = over * cfg.wallZoom;
+    final t = Parallax.tilt.value;
+    final cx = screen.width / 2, cy = screen.height / 2;
+    // the glyph's centre on screen, for the lens
+    final gc = MatrixUtils.transformPoint(toScreen, bounds.center);
+    const lens = 1.08;
+    final m = Matrix4.identity()
+      ..multiply(inv)
+      ..translateByDouble(gc.dx, gc.dy, 0, 1)
+      ..scaleByDouble(lens, lens, 1, 1)
+      ..translateByDouble(-gc.dx, -gc.dy, 0, 1)
+      ..translateByDouble(t.dx * 22 * cfg.parallax, t.dy * 22 * 0.7 * cfg.parallax, 0, 1)
+      ..translateByDouble(cx, cy, 0, 1)
+      ..scaleByDouble(k, k, 1, 1)
+      ..translateByDouble(-cx, -cy, 0, 1)
+      ..translateByDouble(ox, oy, 0, 1)
+      ..scaleByDouble(c, c, 1, 1);
+    return ImageShader(img, TileMode.clamp, TileMode.clamp, m.storage, filterQuality: FilterQuality.medium);
+  }
+}
+
+/// One character that rolls to its next value.
+class _Roll extends StatefulWidget {
+  const _Roll({
+    super.key,
+    required this.ch,
+    required this.animate,
+    required this.height,
+    required this.widthOf,
+    required this.face,
+  });
+  final String ch;
+  final bool animate;
+  final double height;
+  final double Function(String) widthOf;
+  final Widget Function(String) face;
+
+  @override
+  State<_Roll> createState() => _RollState();
+}
+
+class _RollState extends State<_Roll> with SingleTickerProviderStateMixin {
+  late final AnimationController c = AnimationController(vsync: this, duration: const Duration(milliseconds: 760))
+    ..value = 1;
+  String? _old;
+
+  @override
+  void didUpdateWidget(_Roll o) {
+    super.didUpdateWidget(o);
+    if (o.ch == widget.ch) return;
+    if (widget.animate) {
+      _old = o.ch;
+      c.forward(from: 0);
+    } else {
+      _old = null;
+      c.value = 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: c,
+    builder: (_, _) {
+      final now = widget.face(widget.ch);
+      if (_old == null || c.value >= 1) {
+        return SizedBox(width: widget.widthOf(widget.ch), height: widget.height, child: Center(child: now));
+      }
+      // a soft spring-like ease: quick away, settling in
+      final t = Curves.easeOutCubic.transform(c.value);
+      final w = ui.lerpDouble(widget.widthOf(_old!), widget.widthOf(widget.ch), t)!;
+      final travel = widget.height * 0.38;
+      Widget layer(Widget child, double dy, double opacity, double blur) {
+        var x = child;
+        if (blur > 0.2) x = ImageFiltered(imageFilter: ui.ImageFilter.blur(sigmaX: blur * 0.25, sigmaY: blur), child: x);
+        return Transform.translate(
+          offset: Offset(0, dy),
+          child: Opacity(opacity: opacity.clamp(0.0, 1.0), child: x),
+        );
+      }
+
+      final out = Curves.easeIn.transform((c.value * 1.6).clamp(0.0, 1.0)); // the old one leaves early
+      return SizedBox(
+        width: w,
+        height: widget.height,
+        child: Stack(
+          clipBehavior: Clip.none,
+          alignment: Alignment.center,
+          children: [
+            layer(widget.face(_old!), -travel * out, 1 - out, 12 * out),
+            layer(now, travel * (1 - t), t * 1.15, 12 * (1 - t)),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+/// The colon as two round dots, filled or outlined.
+class _Dots extends CustomPainter {
+  _Dots(this.d, this.fill, this.stroke, this.shadows);
+  final double d;
+  final Color? fill;
+  final Paint? stroke;
+  final List<Shadow>? shadows;
+
+  @override
+  void paint(Canvas c, Size size) {
+    final x = size.width / 2;
+    for (final y in [size.height * 0.36, size.height * 0.7]) {
+      final o = Offset(x, y);
+      for (final s in shadows ?? const <Shadow>[]) {
+        c.drawCircle(o + s.offset, d / 2, Paint()..color = s.color..maskFilter = MaskFilter.blur(BlurStyle.normal, s.blurSigma));
+      }
+      // drawn squashed: the clock is stretched 1.3× tall, so they land round
+      final r = Rect.fromCenter(center: o, width: d, height: d / 1.3);
+      if (fill != null) c.drawOval(r, Paint()..color = fill!);
+      if (stroke != null) c.drawOval(r, stroke!);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Dots o) => o.d != d || o.fill != fill || o.stroke != stroke;
 }
 
 const _ones = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];

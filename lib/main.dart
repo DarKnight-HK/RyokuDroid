@@ -862,7 +862,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
 
   /// The subject would hide the home clock: draw it in front instead.
   bool _clockBuried(Cfg cfg, Size size) {
-    if (!cfg.homeWidgets.contains('clock')) return false;
+    if (!cfg.homeWidgets.contains('clock') || cfg.clockAlwaysBehind(home: true)) return false;
     final at = cfg.placeOf('clock', home: true)!;
     final sc = cfg.clockSize(home: true);
     WidgetsBinding.instance.addPostFrameCallback((_) {

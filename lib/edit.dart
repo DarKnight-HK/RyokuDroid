@@ -212,7 +212,10 @@ Future<void> clockSheet(BuildContext context, {required bool lock}) {
                       children: [
                         Expanded(
                           child: IgnorePointer(
-                            child: FittedBox(fit: BoxFit.scaleDown, child: BigClock(style: s, scale: 0.42, date: false)),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: BigClock(style: s, scale: 0.42, date: false, opts: c.styles(home: !lock)['clock'] as Map?),
+                            ),
                           ),
                         ),
                         const SizedBox(height: 4),
@@ -223,6 +226,42 @@ Future<void> clockSheet(BuildContext context, {required bool lock}) {
                 ),
             ],
           ),
+          if (style == ClockStyle.glass) ...[
+            const SizedBox(height: 14),
+            Builder(
+              builder: (_) {
+                final look = GlassLook.of(c.styles(home: !lock)['clock'] as Map?);
+                void put(String k, Object v) => Store.set(Store.cfg.value.withStyle('clock', k, v, home: !lock));
+                void live(String k, Object v) => Store.cfg.value = Store.cfg.value.withStyle('clock', k, v, home: !lock);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Seg<bool>(items: const {true: 'Glass', false: 'Solid'}, value: look.glass, onPick: (v) => put('glass', v)),
+                    sheetLabel('Weight', p),
+                    Slider(
+                      value: look.weight.clamp(200, 700),
+                      min: 200,
+                      max: 700,
+                      activeColor: p.primary,
+                      inactiveColor: p.muted.withValues(alpha: 0.25),
+                      onChanged: (v) => live('wght', v),
+                      onChangeEnd: (v) => put('wght', v),
+                    ),
+                    if (look.glass) ...[
+                      sheetLabel('Transparency', p),
+                      Slider(
+                        value: look.clear.clamp(0, 1),
+                        activeColor: p.primary,
+                        inactiveColor: p.muted.withValues(alpha: 0.25),
+                        onChanged: (v) => live('clear', v),
+                        onChangeEnd: (v) => put('clear', v),
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ],
           sheetLabel('Colour', p),
           Swatches(value: c.clockTint.name, onPick: (v) => Store.set(c.copy(clockTint: ClockTint.values.byName(v)))),
           sheetLabel('Size', p),
@@ -235,13 +274,17 @@ Future<void> clockSheet(BuildContext context, {required bool lock}) {
             onChanged: (v) => Store.cfg.value = c.copy(clockScale: v), // live, saved on release
             onChangeEnd: (v) => Store.set(c.copy(clockScale: v)),
           ),
+          if (c.wStretch('clock', home: !lock) != const Offset(1, 1))
+            sheetRow(p, Icons.aspect_ratio, 'Reset width and height', () {
+              Store.set(Store.cfg.value.withStretch('clock', const Offset(1, 1), home: !lock));
+            }),
           sheetLabel('Time', p),
           Seg<bool>(
             items: const {true: '24-hour', false: '12-hour'},
             value: c.hour24,
             onPick: (v) => Store.set(c.copy(hour24: v)),
           ),
-          sheetLabel('Date under the clock', p),
+          sheetLabel('Date', p),
           Seg<DateFmt>(
             items: const {
               DateFmt.none: 'Off',
@@ -254,7 +297,27 @@ Future<void> clockSheet(BuildContext context, {required bool lock}) {
             onPick: (v) => Store.set(c.copy(dateFmt: v)),
           ),
           const SizedBox(height: 8),
-          toggle('Depth effect · behind the subject', depth, (v) => Store.set(lock ? c.copy(lockDepth: v) : c.copy(depth: v))),
+          sheetLabel('Depth effect', p),
+          Seg<int>(
+            items: const {0: 'Off', 1: 'Auto', 2: 'Always'},
+            value: !depth ? 0 : (c.clockAlwaysBehind(home: !lock) ? 2 : 1),
+            onPick: (v) {
+              var n = lock ? c.copy(lockDepth: v > 0) : c.copy(depth: v > 0);
+              n = n.withStyle('clock', 'behind', v == 2, home: !lock);
+              Store.set(n);
+            },
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6, bottom: 4),
+            child: Text(
+              switch (!depth ? 0 : (c.clockAlwaysBehind(home: !lock) ? 2 : 1)) {
+                0 => 'The clock is always drawn on top.',
+                1 => 'Behind the subject while the time stays readable, else in front.',
+                _ => 'Always behind the subject, even where it hides the digits.',
+              },
+              style: R.sans(12.5, p.muted),
+            ),
+          ),
           toggle('Glow', c.clockGlow, (v) => Store.set(c.copy(clockGlow: v))),
           if (lock) toggle('Widgets behind the subject too', c.widgetDepth, (v) => Store.set(c.copy(widgetDepth: v))),
           sheetLabel('Tilt', p),
