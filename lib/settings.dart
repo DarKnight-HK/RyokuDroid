@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -51,6 +53,7 @@ class Cfg {
     this.lockDepth = true,
     this.dockLabels = false,
     this.subjectRows = const [],
+    this.wallLum = const [],
     this.blur,
     this.clockTint = ClockTint.auto,
     this.clockGlow = true,
@@ -156,6 +159,7 @@ class Cfg {
   final bool dockLabels;
   final String? blur; // pre-blurred wallpaper for panel backdrops; null = bundled
   final List<double> subjectRows; // subject coverage per screen band, from the cutout
+  final List<double> wallLum; // wallpaper brightness on the same 40×10 grid (+ aspect)
   final ClockTint clockTint;
   final bool clockGlow; // soft shadow + accent glow behind the digits
   final bool widgetDepth; // lock widgets also sit behind the subject
@@ -173,6 +177,36 @@ class Cfg {
   /// fractions). The grid is in wallpaper-image space, so the clock's rect is
   /// mapped through the same cover-fit, crop, zoom and overscan the wallpaper
   /// is drawn with. Then the clock is drawn in front: depth must never eat a digit.
+  /// Grid cells (rows r0..r1, cols c0..c1 of 40×10) under a screen box, given
+  /// as fractions, with the wallpaper as drawn: BoxFit.cover at (wallX,
+  /// wallY), then scaled by overscan × zoom about the centre.
+  (int, int, int, int) _cells(double aspect, double y, double h, double x, double w, Size screen) {
+    const rows = 40, cols = 10;
+    final W = screen.width, H = screen.height;
+    final s0 = W / H > aspect ? W / aspect : H; // displayed image height in px
+    final dh = s0, dw = s0 * aspect;
+    final offX = (W - dw) * (wallX + 1) / 2, offY = (H - dh) * (wallY + 1) / 2;
+    final over = 1 + 2 * (22 * parallax + 0.025 * W + 6) / W;
+    final k = over * wallZoom;
+    double u(double sx) => ((W / 2 + (sx * W - W / 2) / k) - offX) / dw;
+    double v(double sy) => ((H / 2 + (sy * H - H / 2) / k) - offY) / dh;
+    final r0 = (v(y) * rows).floor().clamp(0, rows - 1), r1 = (v(y + h) * rows).ceil().clamp(r0 + 1, rows);
+    final c0 = (u(x - w / 2) * cols).floor().clamp(0, cols - 1), c1 = (u(x + w / 2) * cols).ceil().clamp(c0 + 1, cols);
+    return (r0, r1, c0, c1);
+  }
+
+  /// How bright the wallpaper is behind a screen box (fractions; x is the
+  /// centre), 0 black … 1 white, or null when not measured yet. A bright
+  /// spot counts for more than a dark one: text has to read over the
+  /// brightest part it crosses, not the average.
+  double? wallLumAt(double y, double h, {double x = 0.5, double w = 0.7, Size screen = const Size(1, 2)}) {
+    final g = wallLum;
+    if (g.length != 401) return null;
+    final (r0, r1, c0, c1) = _cells(g[400], y, h, x, w, screen);
+    final v = <double>[for (var r = r0; r < r1; r++) for (var c = c0; c < c1; c++) g[r * 10 + c]]..sort();
+    return v[((v.length - 1) * 0.75).round()];
+  }
+
   bool clockBuried(double y, double h, {double x = 0.5, double w = 0.7, Size screen = const Size(1, 2)}) {
     final g = subjectRows;
     if (g.length != 401) {
@@ -183,20 +217,8 @@ class Cfg {
       final band = g.sublist(a, b);
       return band.reduce((p, q) => p + q) / band.length > 0.25;
     }
-    const rows = 40, cols = 10;
-    final aspect = g[400];
-    final W = screen.width, H = screen.height;
-    // BoxFit.cover with Alignment(wallX, wallY)
-    final s0 = W / H > aspect ? W / aspect : H; // displayed image height in px
-    final dh = s0, dw = s0 * aspect;
-    final offX = (W - dw) * (wallX + 1) / 2, offY = (H - dh) * (wallY + 1) / 2;
-    // then Transform.scale(over * zoom) about the centre
-    final over = 1 + 2 * (22 * parallax + 0.025 * W + 6) / W;
-    final k = over * wallZoom;
-    double u(double sx) => ((W / 2 + (sx * W - W / 2) / k) - offX) / dw;
-    double v(double sy) => ((H / 2 + (sy * H - H / 2) / k) - offY) / dh;
-    final r0 = (v(y) * rows).floor().clamp(0, rows - 1), r1 = (v(y + h) * rows).ceil().clamp(r0 + 1, rows);
-    final c0 = (u(x - w / 2) * cols).floor().clamp(0, cols - 1), c1 = (u(x + w / 2) * cols).ceil().clamp(c0 + 1, cols);
+    const cols = 10;
+    final (r0, r1, c0, c1) = _cells(g[400], y, h, x, w, screen);
     // The subject may cover the lower part of the digits, that is the effect:
     // time stays readable as long as the top of every digit is clear. Only
     // when the upper part of a digit, or most of the clock, is hidden does
@@ -218,6 +240,7 @@ class Cfg {
 
   /// Grid data predates the 40×10 format.
   bool get needsDepthGrid => subject != null && subjectRows.length != 401;
+  bool get needsLum => wallLum.length != 401;
 
   bool get bundled => wall == null;
 
@@ -243,6 +266,7 @@ class Cfg {
     bool? lockDepth,
     bool? dockLabels,
     List<double>? subjectRows,
+    List<double>? wallLum,
     Object? blur = _keep,
     ClockTint? clockTint,
     bool? clockGlow,
@@ -298,6 +322,7 @@ class Cfg {
     lockDepth: lockDepth ?? this.lockDepth,
     dockLabels: dockLabels ?? this.dockLabels,
     subjectRows: subjectRows ?? this.subjectRows,
+    wallLum: wallLum ?? this.wallLum,
     blur: blur == _keep ? this.blur : blur as String?,
   );
 
@@ -323,6 +348,7 @@ class Cfg {
     'lockDepth': lockDepth,
     'dockLabels': dockLabels,
     'subjectRows': subjectRows,
+    'wallLum': wallLum,
     'blur': blur,
     'clockTint': clockTint.name,
     'clockGlow': clockGlow,
@@ -367,6 +393,7 @@ class Cfg {
       lockDepth: pick('lockDepth', d.lockDepth),
       dockLabels: pick('dockLabels', d.dockLabels),
       subjectRows: [for (final v in (m['subjectRows'] as List? ?? [])) (v as num).toDouble()],
+      wallLum: [for (final v in (m['wallLum'] as List? ?? [])) (v as num).toDouble()],
       blur: m['blur'] as String?,
       clockTint: ClockTint.values.asNameMap()[m['clockTint']] ?? d.clockTint,
       clockGlow: pick('clockGlow', d.clockGlow),
@@ -421,6 +448,51 @@ class Store {
     }
   }
 
+  /// Brightness of the wallpaper on the 40×10 depth grid, plus its aspect.
+  static Future<List<double>> lumGrid(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 60);
+    final f = await codec.getNextFrame();
+    final img = f.image;
+    final data = (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer.asUint8List();
+    final w = img.width, h = img.height, aspect = w / h;
+    img.dispose();
+    double lin(int c) {
+      final v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+    }
+
+    final out = List<double>.filled(401, 0);
+    final n = List<int>.filled(400, 0);
+    for (var y = 0; y < h; y++) {
+      final r = (y * 40 ~/ h).clamp(0, 39);
+      for (var x = 0; x < w; x++) {
+        final i = (y * w + x) * 4, c = (x * 10 ~/ w).clamp(0, 9);
+        // relative luminance, then back to a perceptual 0..1 (L*)
+        final l = 0.2126 * lin(data[i]) + 0.7152 * lin(data[i + 1]) + 0.0722 * lin(data[i + 2]);
+        out[r * 10 + c] += l <= 0.008856 ? l * 9.033 : 1.16 * math.pow(l, 1 / 3) - 0.16;
+        n[r * 10 + c]++;
+      }
+    }
+    for (var k = 0; k < 400; k++) {
+      out[k] = n[k] == 0 ? 0 : out[k] / n[k];
+    }
+    out[400] = aspect;
+    return out;
+  }
+
+  /// Brightness grid for a wallpaper set before it was measured.
+  static Future<void> migrateLum() async {
+    final c = cfg.value;
+    if (!c.needsLum) return;
+    try {
+      final bytes = c.wall == null
+          ? (await rootBundle.load('assets/wall/wall.jpg')).buffer.asUint8List()
+          : await File(c.wall!).readAsBytes();
+      final g = await lumGrid(bytes);
+      if (cfg.value.wall == c.wall) await set(cfg.value.copy(wallLum: g));
+    } catch (_) {}
+  }
+
   /// One-time: rebuild the depth grid from the saved cutout (no ML run).
   static Future<void> migrateDepth() async {
     final c = cfg.value;
@@ -439,7 +511,8 @@ class Store {
   /// Store a new wallpaper: palette, and a pre-blurred copy for panel backdrops.
   static Future<void> setWall(Cfg c) async {
     final blur = c.wall == null ? null : await Native.blur(c.wall!);
-    await set(c.copy(blur: blur), recolor: true);
+    await set(c.copy(blur: blur, wallLum: const []), recolor: true);
+    await migrateLum();
   }
 
   static int _gen = 0; // newest apply wins; older ones stop at their next step
@@ -453,11 +526,11 @@ class Store {
     path = await Native.fitWall(path);
     if (gen != _gen) return null;
     Native.sysWall(path);
-    final base = cfg.value.copy(wall: path, subject: null, subjectRows: const [], wallX: 0, wallY: 0, wallZoom: 1);
+    final base = cfg.value.copy(wall: path, subject: null, subjectRows: const [], wallLum: const [], wallX: 0, wallY: 0, wallZoom: 1);
     cfg.value = base;
-    final (pal, blur) = await (resolvePal(base), Native.blur(path)).wait;
+    final (pal, blur, lum) = await (resolvePal(base), Native.blur(path), lumGrid(File(path).readAsBytesSync())).wait;
     if (gen != _gen) return null;
-    await set(cfg.value.copy(pal: pal, blur: blur));
+    await set(cfg.value.copy(pal: pal, blur: blur, wallLum: lum));
     try {
       final (subject, rows) = await Native.cutDepth(path);
       if (gen != _gen) return null;

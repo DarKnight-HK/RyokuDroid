@@ -283,11 +283,29 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
               final before = ci < 0 ? <String>[] : w.take(ci).where(body.contains).toList();
               final after = body.where((id) => !before.contains(id)).toList();
 
+              // how bright the wall is behind each one, so bare text can turn dark
+              final clockW = _clockBox == null ? 0.7 : _clockBox!.width / size.width;
+              double? lumOf(String id) {
+                if (id == 'clock') return cfg.wallLumAt(clockAt.dy, clockH / size.height, x: clockAt.dx, w: clockW, screen: size);
+                final at = _at(cfg, id);
+                if (at != null) return cfg.wallLumAt(at.dy, 0.06, x: at.dx, w: 0.45, screen: size);
+                // flowing above or below the clock
+                final y = before.contains(id) ? clockAt.dy - 0.1 : clockAt.dy + clockH / size.height;
+                return cfg.wallLumAt(y.clamp(0, 0.9), 0.1, screen: size);
+              }
+
               Widget item(String id) => EditFrame(
                 ctl: canvas,
                 id: id,
                 editing: widget.editing,
-                child: WidgetFace(id: id, cfg: cfg, home: false, scale: canvas.liveScale[id], stretch: canvas.liveStretch[id]),
+                child: WidgetFace(
+                  id: id,
+                  cfg: cfg,
+                  home: false,
+                  scale: canvas.liveScale[id],
+                  stretch: canvas.liveStretch[id],
+                  lum: lumOf(id),
+                ),
               );
               return _scene(context, cfg, p, size, pad, w, clockBehind, fade, clockTop, clockH, before, after, item);
             },
@@ -333,11 +351,17 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
           children: [for (final id in after) Padding(padding: const EdgeInsets.only(top: 14), child: item(id))],
         ),
       ),
-      for (final id in w)
-        if (id != 'clock' && id != 'hint' && _at(cfg, id) != null) _free(size, _at(cfg, id)!, item(id)),
     ];
-    // "widgets deep": they sit behind the subject too (never while editing)
+    // "widgets deep" (never while editing): each free widget goes behind the
+    // subject only where the subject leaves it readable, like the clock;
+    // one it would bury stays in front instead of vanishing
     final deep = cfg.widgetDepth && cfg.lockDepth && !widget.editing;
+    bool buried(String id, Offset at) => cfg.clockBuried(at.dy, 0.06, x: at.dx, w: 0.3, screen: size);
+    final freeIds = [for (final id in w) if (id != 'clock' && id != 'hint' && _at(cfg, id) != null) id];
+    final freeBack = [for (final id in freeIds) if (deep && !buried(id, _at(cfg, id)!)) _free(size, _at(cfg, id)!, item(id))];
+    final freeFront = [for (final id in freeIds) if (!deep || buried(id, _at(cfg, id)!)) _free(size, _at(cfg, id)!, item(id))];
+    // the columns under and over the clock, as one
+    final colsBuried = deep && cfg.clockBuried(clockTop / size.height + clockH / size.height, 0.12, screen: size);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       // same setting as home: double tap puts the screen back to sleep
@@ -361,7 +385,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
               middle: clockBehind || deep
                   ? Stack(
                       children: [
-                        if (deep) ...cols,
+                        if (deep && !colsBuried) ...cols,
+                        ...freeBack,
                         if (clockBehind)
                           _free(
                             size,
@@ -389,9 +414,10 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                         right: 18,
                         top: 0,
                         height: safeTop(context).clamp(30, 60).toDouble(),
-                        child: Center(child: _status(cfg, p)),
+                        child: Center(child: _status(cfg, p.inkFor(cfg.wallLumAt(0, 0.035, w: 1, screen: size)))),
                       ),
-                    if (!deep) ...cols,
+                    if (!deep || colsBuried) ...cols,
+                    ...freeFront,
                     if (!clockBehind && w.contains('clock')) _free(size, _at(cfg, 'clock')!, item('clock')),
                     if (!widget.editing && notifs.isNotEmpty)
                       Positioned(

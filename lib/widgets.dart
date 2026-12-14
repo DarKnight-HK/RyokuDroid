@@ -193,21 +193,25 @@ String dateLine(DateTime n) =>
     '${weekdayEn[n.weekday - 1]} · ${n.day.toString().padLeft(2, '0')} ${monthsEn[n.month - 1]}';
 
 class BigClock extends StatelessWidget {
-  const BigClock({super.key, required this.style, this.scale = 1, this.date = true, this.opts});
+  const BigClock({super.key, required this.style, this.scale = 1, this.date = true, this.opts, this.lum});
   final ClockStyle style;
+  final double? lum; // wallpaper lightness behind: dark ink on a bright ground (glass digits excepted)
   final double scale;
   final bool date; // the date line under it (previews leave it off)
   final Map? opts; // the clock's own look (glass: material, weight, transparency)
 
   @override
   Widget build(BuildContext context) {
-    final p = Pal.of(context);
+    final base = Pal.of(context);
+    // glass is made of the wallpaper and reads on any ground; ink faces and
+    // every date line turn dark over a bright one
+    final p = base.inkFor(lum);
     // every style centred and shrunk to fit: big sizes never spill off-screen
     return ValueListenableBuilder(
       valueListenable: Clock.now,
       builder: (_, n, _) {
         final f = Store.cfg.value.dateFmt;
-        final face = _face(p, n, MediaQuery.textScalerOf(context));
+        final face = _face(style == ClockStyle.glass ? base : p, n, MediaQuery.textScalerOf(context));
         // shrink-wraps the face, so a small clock only takes its own space
         final dateText = !date || f == DateFmt.none || style == ClockStyle.minimal ? null : formatDate(n, f);
         return Align(

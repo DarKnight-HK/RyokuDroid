@@ -197,6 +197,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     Store.migrateDepth();
+    Store.migrateLum();
     Native.on('home', _homePressed);
     Native.onHide = (pkgs) async {
       final h = await Store.hidden();
@@ -903,7 +904,22 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                   ctl: canvas,
                   id: id,
                   editing: editing,
-                  child: WidgetFace(id: id, cfg: cfg, home: true, scale: canvas.liveScale[id], stretch: canvas.liveStretch[id]),
+                  child: WidgetFace(
+                    id: id,
+                    cfg: cfg,
+                    home: true,
+                    scale: canvas.liveScale[id],
+                    stretch: canvas.liveStretch[id],
+                    lum: id == 'clock'
+                        ? cfg.wallLumAt(
+                            at.dy,
+                            (_clockBox?.height ?? 120) / size.height,
+                            x: at.dx,
+                            w: (_clockBox?.width ?? size.width * 0.7) / size.width,
+                            screen: size,
+                          )
+                        : cfg.wallLumAt(at.dy, 0.06, x: at.dx, w: 0.45, screen: size),
+                  ),
                 ),
               ),
             ),
@@ -1048,7 +1064,8 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   /// the camera hole and XOS's island pills live there.
   Widget _topBar() {
     final cfg = Store.cfg.value;
-    final p = cfg.pal;
+    // dark ink over a bright sky, like a light status bar
+    final p = cfg.pal.inkFor(cfg.wallLumAt(0, 0.035, w: 1, screen: MediaQuery.sizeOf(context)));
     final hole = topCutout(context);
     final w = MediaQuery.sizeOf(context).width;
     final barH = (hole?.bottom ?? 24) + 14;

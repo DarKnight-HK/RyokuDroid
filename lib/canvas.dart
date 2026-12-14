@@ -119,12 +119,11 @@ class _FramePainter extends CustomPainter {
       c.drawLine(o + const Offset(-4, -4), o + const Offset(4, 4), x);
       c.drawLine(o + const Offset(4, -4), o + const Offset(-4, 4), x);
     }
-    // handles on every frame, so resizing never has to be discovered: the
-    // selected one's in full, the rest a little quieter
-    {
+    // edge pills on the selected one (on every frame they crowd small widgets)
+    if (on) {
       // edge handles: pull a side for width, the bottom for height
       final o = r.outerRect;
-      final fill = Paint()..color = p.primary.withValues(alpha: on ? 1 : 0.6);
+      final fill = Paint()..color = p.primary;
       final edge = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5
@@ -136,7 +135,7 @@ class _FramePainter extends CustomPainter {
       }
     }
     {
-      // resize knob: a filled dot with a diagonal double arrow
+      // the resize knob is on every frame, so resizing never has to be found
       final k = r.outerRect.bottomRight;
       c.drawCircle(k, _badge, Paint()..color = p.primary.withValues(alpha: on ? 1 : 0.75));
       final a = Paint()
@@ -214,6 +213,13 @@ class _EditLayerState extends State<EditLayer> {
     super.initState();
     ctl.addListener(_excludeSoon);
     _excludeSoon();
+    // start with the clock picked, its handles out, so the first thing seen
+    // is that it can be moved and sized
+    if (ctl.sel == null && widget.ids.contains('clock')) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ctl.sel == null) ctl.sel = 'clock';
+      });
+    }
   }
 
   @override
@@ -271,9 +277,11 @@ class _EditLayerState extends State<EditLayer> {
       if (r == null) continue;
       final f = r.inflate(_out);
       if ((pos - f.bottomRight).distance < _badge + 12) return (id, _Part.knob);
-      if ((pos - f.centerLeft).distance < 22) return (id, _Part.left);
-      if ((pos - f.centerRight).distance < 22) return (id, _Part.right);
-      if ((pos - f.bottomCenter).distance < 22) return (id, _Part.bottom);
+      if (id == ctl.sel) {
+        if ((pos - f.centerLeft).distance < 22) return (id, _Part.left);
+        if ((pos - f.centerRight).distance < 22) return (id, _Part.right);
+        if ((pos - f.bottomCenter).distance < 22) return (id, _Part.bottom);
+      }
       if (!widget.fixed.contains(id) && (pos - f.topLeft).distance < _badge + 10) return (id, _Part.remove);
       // small things get a finger-sized target
       final t = Rect.fromCenter(center: f.center, width: max(f.width, 48), height: max(f.height, 48));

@@ -41,6 +41,28 @@ class Pal {
     );
   }
 
+  /// The same hues as dark ink on a light ground: for text and chips drawn
+  /// straight onto a bright part of the wallpaper, where the dark-theme
+  /// colours would wash out.
+  Pal get onLight {
+    Color tone(Color c, double t, {double minChroma = 0}) {
+      final h = Hct.fromInt(c.toARGB32());
+      return Color(Hct.from(h.hue, h.chroma < minChroma ? minChroma : h.chroma, t).toInt());
+    }
+
+    return Pal(
+      bg: tone(bg, 94),
+      fg: tone(fg, 14),
+      primary: tone(primary, 30, minChroma: 24),
+      gold: tone(gold, 32),
+      muted: tone(muted, 38),
+      urgent: tone(urgent, 40),
+    );
+  }
+
+  /// [onLight] when the wallpaper behind ([lum], 0..1 lightness) is bright.
+  Pal inkFor(double? lum) => lum != null && lum > 0.7 ? onLight : this;
+
   static Pal of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<PalScope>()?.pal ?? ryoku;
 
   Map<String, int> toJson() => {

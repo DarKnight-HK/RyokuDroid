@@ -56,12 +56,13 @@ Pal widgetPal(Cfg cfg, String id, {required bool home}) {
 
 /// One widget as drawn, the box exactly its content: card or bare, tint, size.
 class WidgetFace extends StatelessWidget {
-  const WidgetFace({super.key, required this.id, required this.cfg, required this.home, this.scale, this.stretch});
+  const WidgetFace({super.key, required this.id, required this.cfg, required this.home, this.scale, this.stretch, this.lum});
   final String id;
   final Cfg cfg;
   final bool home;
   final double? scale; // live size while pinching; else the saved one
   final Offset? stretch; // live width/height stretch while pulling an edge
+  final double? lum; // how bright the wallpaper is behind it: bare faces turn to dark ink
 
   @override
   Widget build(BuildContext context) {
@@ -73,13 +74,12 @@ class WidgetFace extends StatelessWidget {
   Widget _face(BuildContext context) {
     final s = scale ?? cfg.wScale(id, home: home);
     if (id == 'clock') {
-      return BigClock(
-        style: home ? cfg.clockStyle : cfg.lockClockStyle,
-        scale: cfg.clockScale * s,
-        opts: cfg.styles(home: home)['clock'] as Map?,
-      );
+      final style = home ? cfg.clockStyle : cfg.lockClockStyle;
+      return BigClock(style: style, scale: cfg.clockScale * s, opts: cfg.styles(home: home)['clock'] as Map?, lum: lum);
     }
-    final tp = widgetPal(cfg, id, home: home);
+    final card = cfg.wCard(id, home: home);
+    // a card brings its own dark ground; bare text takes the wallpaper's
+    final tp = card && id != 'seal' ? widgetPal(cfg, id, home: home) : widgetPal(cfg, id, home: home).inkFor(lum);
     if (id == 'seal') return Scaled(scale: s, child: Seal(size: 34, color: tp.primary));
     final body = _content(tp);
     if (body == null) return const SizedBox.shrink();
@@ -88,7 +88,7 @@ class WidgetFace extends StatelessWidget {
       scale: s,
       child: PalScope(
         pal: tp,
-        child: cfg.wCard(id, home: home)
+        child: card
             ? Panel(alpha: 0.45, padding: pad, child: body)
             : Padding(padding: pad, child: body),
       ),
