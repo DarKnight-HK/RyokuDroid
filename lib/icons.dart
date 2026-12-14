@@ -168,6 +168,17 @@ Future<void> iconsSheet(BuildContext context, List<App> sample) {
           padding: const EdgeInsets.only(top: 4),
           child: Text('Long-press any app to rename it or give it a picture of your own.', style: R.sans(12.5, p.muted)),
         ),
+        const SizedBox(height: 16),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: p.primary,
+            foregroundColor: p.bg,
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+          onPressed: () => Navigator.of(ctx).maybePop(),
+          child: Text('Done', style: R.sans(16, p.bg, w: FontWeight.w600)),
+        ),
       ],
     );
   });
@@ -226,6 +237,17 @@ Future<void> editIcon(BuildContext context, App a, VoidCallback changed) {
             Store.set(n);
             changed();
           }),
+        const SizedBox(height: 16),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: p.primary,
+            foregroundColor: p.bg,
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+          onPressed: () => Navigator.of(ctx).maybePop(),
+          child: Text('Done', style: R.sans(16, p.bg, w: FontWeight.w600)),
+        ),
       ],
     );
   });
