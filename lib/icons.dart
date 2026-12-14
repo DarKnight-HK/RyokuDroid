@@ -105,6 +105,55 @@ Future<void> iconsSheet(BuildContext context, List<App> sample) {
             IconStyle.grey => 'Black and white.',
           }, style: R.sans(12.5, p.muted)),
         ),
+        sheetLabel('Colour', p),
+        // the wallpaper's own colours first, then fixed ones; picking one
+        // while icons are in their own colours turns them themed
+        SizedBox(
+          height: 58,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: [
+              for (final (k, name) in [
+                ('accent', 'Wallpaper'),
+                ('second', 'Second'),
+                ('soft', 'Soft'),
+                ('#FFFFFF', 'White'),
+                ('#FF8A80', 'Coral'),
+                ('#FFD27F', 'Amber'),
+                ('#8DE0B5', 'Mint'),
+                ('#82B1FF', 'Sky'),
+                ('#C9A7FF', 'Lilac'),
+              ])
+                GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    Store.set(c.copy(
+                      iconColor: k,
+                      iconStyle: c.iconStyle == IconStyle.original || c.iconStyle == IconStyle.grey ? IconStyle.themed : null,
+                    ));
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 12),
+                    child: Column(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: c.copy(iconColor: k).iconInk(p),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: c.iconColor == k ? p.fg : Colors.transparent, width: 2.5),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(name, style: R.sans(10.5, c.iconColor == k ? p.fg : p.muted)),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
         sheetLabel('Size', p),
         Slider(
           value: c.iconScale,

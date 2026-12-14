@@ -172,6 +172,12 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                     _row(
+                      'Icons',
+                      'Shape, colour, style and size',
+                      leading: Icons.apps_rounded,
+                      onTap: () => iconsSheet(context, apps),
+                    ),
+                    _row(
                       'Permissions & setup',
                       'Home, notifications, status bar, lock and more',
                       leading: Icons.verified_user_outlined,

@@ -168,12 +168,13 @@ class AppIcon extends StatelessWidget {
     }
 
     // themed: the app's one-colour glyph on a tonal plate, as Android 13 draws it
+    final ink = c.iconInk(p);
     if (c.iconStyle == IconStyle.themed && app.mono != null) {
-      final plate = Color.alphaBlend(p.primary.withValues(alpha: 0.24), Color.alphaBlend(p.fg.withValues(alpha: 0.08), p.bg));
+      final plate = Color.alphaBlend(ink.withValues(alpha: 0.24), Color.alphaBlend(p.fg.withValues(alpha: 0.08), p.bg));
       return cut(
         ColoredBox(
           color: plate,
-          child: picture(MemoryImage(app.mono!), tint: Color.lerp(p.primary, p.fg, 0.35)),
+          child: picture(MemoryImage(app.mono!), tint: Color.lerp(ink, Colors.white, 0.2)),
         ),
       );
     }
@@ -195,20 +196,20 @@ class AppIcon extends StatelessWidget {
         child: base,
       ),
       // tinted, and themed for an app without a glyph of its own
-      _ => ColorFiltered(colorFilter: _tint(p, c.iconTint <= 0 ? 1 : c.iconTint), child: base),
+      _ => ColorFiltered(colorFilter: _tint(p, ink, c.iconTint <= 0 ? 1 : c.iconTint), child: base),
     };
   }
 
   /// Greyscale luminance scaled into the primary hue, plus a lift toward fg
   /// so whites stay paper-coloured; [s] is how far (0 … 1).
-  static ColorFilter _tint(Pal p, double s) {
+  static ColorFilter _tint(Pal p, Color ink, double s) {
     double ch(Color c, int i) => (i == 0
         ? c.r
         : i == 1
         ? c.g
         : c.b);
     List<double> row(int i) {
-      final k = ch(p.primary, i) * 0.85 + ch(p.fg, i) * 0.25;
+      final k = ch(ink, i) * 0.85 + ch(p.fg, i) * 0.25;
       final keep = [0.0, 0.0, 0.0]..[i] = 1.0;
       return [
         keep[0] * (1 - s) + 0.2126 * k * s,

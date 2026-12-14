@@ -83,7 +83,18 @@ class Cfg {
     this.iconStyle = IconStyle.original,
     this.iconScale = 1.0,
     this.iconOverrides = const {},
+    this.iconColor = 'accent',
   });
+
+  /// The colour themed and tinted icons take: one of the wallpaper's own
+  /// ('accent', 'second', 'soft') or a fixed one as '#rrggbb'.
+  final String iconColor;
+  Color iconInk(Pal p) => switch (iconColor) {
+    'accent' => p.primary,
+    'second' => p.gold,
+    'soft' => Color.lerp(p.fg, p.primary, 0.35)!,
+    _ => Color(int.tryParse(iconColor.replaceFirst('#', 'FF'), radix: 16) ?? p.primary.toARGB32()),
+  };
 
   final IconShape iconShape;
   final IconStyle iconStyle;
@@ -415,6 +426,7 @@ class Cfg {
     IconStyle? iconStyle,
     double? iconScale,
     Map<String, dynamic>? iconOverrides,
+    String? iconColor,
   }) => Cfg(
     homeWidgets: homeWidgets ?? this.homeWidgets,
     homeStyle: homeStyle ?? this.homeStyle,
@@ -423,6 +435,7 @@ class Cfg {
     iconStyle: iconStyle ?? this.iconStyle,
     iconScale: iconScale ?? this.iconScale,
     iconOverrides: iconOverrides ?? this.iconOverrides,
+    iconColor: iconColor ?? this.iconColor,
     hour24: hour24 ?? this.hour24,
     dateFmt: dateFmt ?? this.dateFmt,
     wallX: wallX ?? this.wallX,
@@ -507,6 +520,7 @@ class Cfg {
     'iconStyle': iconStyle.name,
     'iconScale': iconScale,
     'iconOverrides': iconOverrides,
+    'iconColor': iconColor,
   };
 
   factory Cfg.fromJson(Map<String, dynamic> m) {
@@ -560,6 +574,7 @@ class Cfg {
           (((m['iconTint'] as num?) ?? 0) > 0 ? IconStyle.tinted : IconStyle.original),
       iconScale: (m['iconScale'] as num?)?.toDouble() ?? d.iconScale,
       iconOverrides: (m['iconOverrides'] as Map?)?.cast<String, dynamic>() ?? d.iconOverrides,
+      iconColor: m['iconColor'] as String? ?? d.iconColor,
     );
   }
 }
