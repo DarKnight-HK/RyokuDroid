@@ -10,6 +10,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.FlutterEngineGroup
 import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 
 class RyokuApp : Application() {
@@ -38,16 +39,36 @@ class RyokuApp : Application() {
         setLock(on)
     }
 
+    /** The Ryoku lock is armed. */
+    val lockOn get() = screenOff != null
+
     fun setLock(on: Boolean) {
         if (on && screenOff == null) {
             warmLockEngine()
             screenOff = object : BroadcastReceiver() {
-                override fun onReceive(c: Context, i: Intent) = showLock()
+                override fun onReceive(c: Context, i: Intent) {
+                    when (i.action) {
+                        Intent.ACTION_SCREEN_OFF -> showLock()
+                        // fingerprint/face unlocked the keyguard under the overlay
+                        Intent.ACTION_USER_PRESENT -> { LockOverlay.hide(this@RyokuApp); LockOverlay.openPending() }
+                        // woke inside the lock grace period: keyguard never locked
+                        Intent.ACTION_SCREEN_ON -> {
+                            val km = getSystemService(android.app.KeyguardManager::class.java)
+                            if (!km.isKeyguardLocked) LockOverlay.hide(this@RyokuApp)
+                        }
+                    }
+                }
             }
-            registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+            registerReceiver(screenOff, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            })
         } else if (!on && screenOff != null) {
             unregisterReceiver(screenOff)
             screenOff = null
+            LockOverlay.hide(this)
+            lockChannel = null
             FlutterEngineCache.getInstance().get(LOCK)?.destroy()
             FlutterEngineCache.getInstance().remove(LOCK)
         }
@@ -62,6 +83,26 @@ class RyokuApp : Application() {
         val entry = DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "lockMain")
         val engine = group.createAndRunEngine(FlutterEngineGroup.Options(this).setDartEntrypoint(entry))
         FlutterEngineCache.getInstance().put(LOCK, engine)
+        // one channel for the lock engine whichever host shows it (overlay or activity)
+        lockChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "ryoku/native").apply {
+            setMethodCallHandler { call, result ->
+                if (Natives.handle(lockActivity ?: this@RyokuApp, call, result)) return@setMethodCallHandler
+                if (call.method in LOCK_NOTIF && CcNatives.handle(this@RyokuApp, this, call, result)) return@setMethodCallHandler
+                when (call.method) {
+                    // a notification tapped on the lock: unlock first, then open it
+                    "unlockOpen" -> {
+                        LockOverlay.pendingOpen = call.argument<String>("key")
+                        if (LockOverlay.showing) LockOverlay.unlock(this@RyokuApp) else lockActivity?.unlock()
+                        result.success(true)
+                    }
+                    "unlock" -> {
+                        if (LockOverlay.showing) LockOverlay.unlock(this@RyokuApp) else lockActivity?.unlock()
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         return engine
     }
 
@@ -74,15 +115,40 @@ class RyokuApp : Application() {
         val entry = DartExecutor.DartEntrypoint(loader.findAppBundlePath(), "ccMain")
         val engine = group.createAndRunEngine(FlutterEngineGroup.Options(this).setDartEntrypoint(entry))
         FlutterEngineCache.getInstance().put(CC, engine)
+        ccChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "ryoku/native").apply {
+            setMethodCallHandler { call, result ->
+                val bar = BarService.instance
+                // anything that opens a screen or the stock shade: get out of its way
+                // first, or it would open hidden under the overlay
+                if (call.method in LEAVES) bar?.closeCc()
+                if (call.method == "ccFocus") { bar?.ccFocus(call.argument<Boolean>("on") == true); return@setMethodCallHandler result.success(true) }
+                if (call.method == "ccDone") { bar?.closeCc(); return@setMethodCallHandler result.success(true) }
+                if (Natives.handle(this@RyokuApp, call, result)) return@setMethodCallHandler
+                if (CcNatives.handle(this@RyokuApp, this, call, result)) return@setMethodCallHandler
+                result.notImplemented()
+            }
+        }
         return engine
     }
 
     fun showLock(preview: Boolean = false) {
-        warmLockEngine()
+        val e = warmLockEngine()
+        // preferred: over the keyguard, so its fingerprint/face stay live
+        val bar = BarService.instance
+        if (!preview && bar != null) return LockOverlay.show(bar, e)
         startActivity(Intent(this, LockActivity::class.java).putExtra("preview", preview).addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
         ))
     }
 
-    companion object { const val LOCK = "lock"; const val CC = "cc" }
+    companion object {
+        const val LOCK = "lock"; const val CC = "cc"
+        var lockChannel: MethodChannel? = null
+        var ccChannel: MethodChannel? = null
+        /** Read-only notification calls the lock may make. */
+        private val LOCK_NOTIF = setOf("notifs", "notifAccess")
+        private val LEAVES = setOf("launch", "info", "panel", "notifOpen", "notifSettings", "requestNotifAccess", "shade", "sys", "barSettings")
+        var lockActivity: LockActivity? = null
+        fun lockEngine(): FlutterEngine? = FlutterEngineCache.getInstance().get(LOCK)
+    }
 }

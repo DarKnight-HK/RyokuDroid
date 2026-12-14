@@ -73,25 +73,44 @@ object Depth {
             }
     }
 
-    /** Fraction of opaque subject pixels in each of 40 bands, over the centre 70% where the clock sits. */
-    private fun coverage(fg: Bitmap): List<Double> {
-        val bands = 40
-        val step = maxOf(1, fg.width / 60)
-        val row = IntArray(fg.width)
-        return (0 until bands).map { b ->
-            var hit = 0; var total = 0
-            val y0 = b * fg.height / bands
-            val y1 = (b + 1) * fg.height / bands
+    const val ROWS = 40
+    const val COLS = 10
+
+    /**
+     * Subject coverage on a 40×10 grid (row-major, full width): the clock can
+     * then tell whether one of *its* digits would be buried, not just a row.
+     */
+    fun coverage(fg: Bitmap): List<Double> {
+        val out = ArrayList<Double>(ROWS * COLS)
+        val px = IntArray(fg.width)
+        val hit = IntArray(COLS); val tot = IntArray(COLS)
+        for (r in 0 until ROWS) {
+            hit.fill(0); tot.fill(0)
+            val y0 = r * fg.height / ROWS; val y1 = maxOf(y0 + 1, (r + 1) * fg.height / ROWS)
             var y = y0
             while (y < y1) {
-                fg.getPixels(row, 0, fg.width, 0, y, fg.width, 1)
-                var x = fg.width * 15 / 100
-                while (x < fg.width * 85 / 100) { if ((row[x] ushr 24) > 128) hit++; total++; x += step }
+                fg.getPixels(px, 0, fg.width, 0, y, fg.width, 1)
+                var x = 0
+                val step = maxOf(1, fg.width / 120)
+                while (x < fg.width) {
+                    val c = (x * COLS / fg.width).coerceAtMost(COLS - 1)
+                    if ((px[x] ushr 24) > 128) hit[c]++
+                    tot[c]++
+                    x += step
+                }
                 y += maxOf(1, (y1 - y0) / 6)
             }
-            if (total == 0) 0.0 else hit.toDouble() / total
+            for (c in 0 until COLS) out += if (tot[c] == 0) 0.0 else hit[c].toDouble() / tot[c]
         }
+        out += fg.width.toDouble() / fg.height // aspect, to map the grid onto the screen
+        return out
     }
+
+    /** Grid from a cutout already on disk (migrating old walls, or a user's own png). */
+    fun grid(path: String): List<Double>? = try {
+        val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+        BitmapFactory.decodeFile(path, o)?.let { b -> coverage(b).also { b.recycle() } }
+    } catch (_: Exception) { null }
 
     private fun decode(path: String): Bitmap? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }

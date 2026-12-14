@@ -12,22 +12,25 @@ import 'widgets.dart';
 
 /// 設定 — every knob, live. Long-press the home screen to get here.
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key});
+  const SettingsPage({super.key, this.page});
+
+  /// null = the index; otherwise one section, pushed as its own route.
+  final String? page;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
   bool busy = false;
-  String? page; // null = the index
+  String? get page => widget.page;
 
   static const _pages = [
-    ('look', '壁', 'look', 'wallpaper, colours, text size'),
-    ('clock', '時', 'clock', 'style, size, position'),
-    ('bar', '帯', 'status bar', 'what the top bar shows, bar in every app'),
-    ('home', '殻', 'home', 'dock, icons, seal'),
-    ('lock', '錠', 'lockscreen', 'ryoku lock, widgets, depth'),
-    ('vault', '隠', 'vault', 'hidden apps, secret, gestures'),
+    ('look', Icons.palette_outlined, 'Wallpaper & style', 'Wallpaper, colours, depth, text size'),
+    ('clock', Icons.schedule_rounded, 'Clock', 'Style, size and position'),
+    ('home', Icons.home_outlined, 'Home screen', 'Dock, icons, double tap to lock'),
+    ('lock', Icons.lock_outline_rounded, 'Lock screen', 'Ryoku lock, widgets, depth'),
+    ('bar', Icons.space_bar_rounded, 'Status bar & control center', 'What the top bar shows, Ryoku bar everywhere'),
+    ('vault', Icons.visibility_off_outlined, 'Hidden apps', 'Vault, secret and gestures'),
   ];
   String? status; // shown under the title while depth/colour work runs
   List<App> apps = [];
@@ -104,46 +107,68 @@ class _SettingsPageState extends State<SettingsPage> {
       valueListenable: Store.cfg,
       builder: (context, c, _) {
         final p = c.pal;
-        return PopScope(
-          canPop: page == null,
-          onPopInvokedWithResult: (did, _) {
-            if (!did) setState(() => page = null);
-          },
+        final title = page == null ? 'Settings' : _pages.firstWhere((x) => x.$1 == page).$3;
+        return Theme(
+          data: Theme.of(context).copyWith(
+            switchTheme: SwitchThemeData(
+              thumbColor: WidgetStateProperty.resolveWith((st) => st.contains(WidgetState.selected) ? p.bg : p.muted),
+              trackColor: WidgetStateProperty.resolveWith(
+                (st) => st.contains(WidgetState.selected) ? p.primary : p.muted.withValues(alpha: 0.18),
+              ),
+              trackOutlineColor: WidgetStateProperty.resolveWith(
+                (st) => st.contains(WidgetState.selected) ? p.primary : p.muted.withValues(alpha: 0.5),
+              ),
+            ),
+          ),
           child: Scaffold(
             backgroundColor: p.bg,
             body: ListView(
-              padding: EdgeInsets.fromLTRB(16, safeTop(context) + 12, 16, pad.bottom + 30),
+              padding: EdgeInsets.fromLTRB(16, safeTop(context) + 8, 16, pad.bottom + 30),
               children: [
-                Row(
-                  children: [
-                    GestureDetector(
-                      onTap: page == null ? null : () => setState(() => page = null),
-                      child: Text(page == null ? '設定' : '←', style: R.jp(28, color: p.primary)),
-                    ),
-                    const SizedBox(width: 12),
-                    Text(
-                      page == null ? 'RYOKU · SETTINGS' : _pages.firstWhere((x) => x.$1 == page).$3.toUpperCase(),
-                      style: R.eyebrow(p.muted, 1.2),
-                    ),
-                    const Spacer(),
-                    if (busy)
-                      SizedBox.square(
-                        dimension: 14,
-                        child: CircularProgressIndicator(strokeWidth: 1.5, color: p.primary),
-                      ),
-                  ],
+                // Android Settings layout: back arrow, then a large title
+                SizedBox(
+                  height: 48,
+                  child: Row(
+                    children: [
+                      if (page != null)
+                        IconButton(
+                          onPressed: () => Navigator.pop(context),
+                          icon: Icon(Icons.arrow_back_rounded, color: p.fg),
+                        ),
+                      const Spacer(),
+                      if (busy)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 12),
+                          child: SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: p.primary),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 36, 8, 28),
+                  child: Text(title, style: _sans(page == null ? 40 : 34, p.fg, w: FontWeight.w400)),
                 ),
                 if (status != null)
                   Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(status!, style: R.mono(11, color: p.primary)),
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                    child: Text(status!, style: _sans(14, p.primary)),
                   ),
-                const SizedBox(height: 22),
 
-                if (page == null) ...[
-                  for (final (id, glyph, title, sub) in _pages)
-                    _action(title, sub, glyph, () => setState(() => page = id)),
-                ],
+                if (page == null)
+                  _card([
+                    for (final (id, icon, title, sub) in _pages)
+                      _row(
+                        title,
+                        sub,
+                        leading: icon,
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => SettingsPage(page: id)),
+                        ),
+                      ),
+                  ]),
                 if (page == 'look')
                   _section('text', [
                     _slider(
@@ -252,8 +277,31 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ]),
 
+                if (page == 'clock') ...[
+                  // live preview on the real wallpaper colours, like the stock clock picker
+                  Container(
+                    height: 220,
+                    margin: const EdgeInsets.only(bottom: 20),
+                    clipBehavior: Clip.antiAlias,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(28),
+                      color: Color.alphaBlend(p.primary.withValues(alpha: 0.10), p.bg),
+                    ),
+                    child: BigClock(style: c.clockStyle, scale: 0.7),
+                  ),
+                  _section('format', [
+                    _toggle('24-hour time', c.hour24 ? 'Shown as 13:00' : 'Shown as 1:00 PM', c.hour24, (v) => put(c.copy(hour24: v))),
+                    _segments<DateFmt>(DateFmt.values, c.dateFmt, (f) => put(c.copy(dateFmt: f))),
+                  ]),
+                  _section('colour', [
+                    _segments<ClockTint>(ClockTint.values, c.clockTint, (t) => put(c.copy(clockTint: t))),
+                    _toggle('glow', 'soft shadow, readable on bright walls', c.clockGlow, (v) => put(c.copy(clockGlow: v))),
+                  ]),
+                ],
                 if (page == 'clock')
-                  _section('clock', [
+                  _section('style', [
                     _segments<ClockStyle>(ClockStyle.values, c.clockStyle, (s) => put(c.copy(clockStyle: s))),
                     _slider(
                       'size',
@@ -319,7 +367,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         }),
                         _action('change secret', 'current: ${v.kind.name}', '鍵', () => setupSecret(context)),
                         const SizedBox(height: 8),
-                        Text('OPEN FROM HOME WITH', style: R.eyebrow(p.muted)),
+                        Text('Open from home with', style: _sans(14, p.muted)),
                         const SizedBox(height: 4),
                         for (final MapEntry(key: id, value: name) in Vault.gestureNames.entries)
                           _toggle(name, 'on the home screen', v.gestures.contains(id), (on) {
@@ -345,7 +393,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       _toggle('depth clock', 'clock behind the subject', c.lockDepth, (v) => put(c.copy(lockDepth: v))),
                       _text('custom text', c.lockText, (v) => put(c.copy(lockText: v))),
                       const SizedBox(height: 8),
-                      Text('WIDGETS · DRAG TO ORDER', style: R.eyebrow(p.muted)),
+                      Text('Widgets · drag to reorder', style: _sans(14, p.muted)),
                       const SizedBox(height: 6),
                       _lockWidgetList(c),
                       _action('preview', 'show the lock now', '見', Native.previewLock),
@@ -361,148 +409,150 @@ class _SettingsPageState extends State<SettingsPage> {
 
   // ---------------------------------------------------------------- controls
 
-  Widget _section(String title, List<Widget> children) => Padding(
-    padding: const EdgeInsets.only(bottom: 18),
-    child: Panel(
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [Eyebrow(title), const SizedBox(height: 12), ...children],
-      ),
-    ),
-  );
+  TextStyle _sans(double size, Color color, {FontWeight w = FontWeight.w400}) => R.sans(size, color, w: w);
 
-  Widget _rowShell(String title, String? sub, Widget trailing, {VoidCallback? onTap}) {
+  /// Rounded group, Android-Settings style: rows separated by thin gaps.
+  Widget _card(List<Widget> children) {
     final p = Pal.of(context);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(p.fg.withValues(alpha: 0.05), p.bg),
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: children),
+    );
+  }
+
+  Widget _section(String title, List<Widget> children) {
+    final p = Pal.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+          child: Text(title[0].toUpperCase() + title.substring(1), style: _sans(14, p.primary, w: FontWeight.w600)),
+        ),
+        _card([
+          for (final c in children)
+            c is SizedBox || c is Text ? Padding(padding: const EdgeInsets.symmetric(horizontal: 20), child: c) : c,
+        ]),
+      ],
+    );
+  }
+
+  Widget _row(String title, String? sub, {IconData? leading, Widget? trailing, VoidCallback? onTap}) {
+    final p = Pal.of(context);
+    return InkWell(
+      onTap: onTap == null
+          ? null
+          : () {
+              HapticFeedback.selectionClick();
+              onTap();
+            },
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
         child: Row(
           children: [
+            if (leading != null) ...[
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: p.primary.withValues(alpha: 0.16)),
+                child: Icon(leading, color: p.primary, size: 22),
+              ),
+              const SizedBox(width: 18),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: R.mono(13, color: p.fg)),
-                  if (sub != null) Text(sub, style: R.mono(10, color: p.muted)),
+                  Text(title[0].toUpperCase() + title.substring(1), style: _sans(17, p.fg)),
+                  if (sub != null && sub.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(sub[0].toUpperCase() + sub.substring(1), style: _sans(14, p.muted)),
+                    ),
                 ],
               ),
             ),
-            trailing,
+            if (trailing != null) ...[const SizedBox(width: 16), trailing],
           ],
         ),
       ),
     );
   }
 
-  Widget _action(String title, String sub, String kanji, VoidCallback onTap) => _rowShell(
+  /// The kanji stays as a quiet accent; the row reads like any settings row.
+  Widget _action(String title, String sub, String kanji, VoidCallback onTap) => _row(
     title,
     sub,
-    Text(
-      kanji,
-      style: R.jp(18, color: Pal.of(context).primary).copyWith(fontFamilyFallback: const ['sans-serif']),
-    ),
-    onTap: () {
-      HapticFeedback.selectionClick();
-      onTap();
-    },
+    trailing: Icon(Icons.chevron_right_rounded, color: Pal.of(context).muted),
+    onTap: onTap,
   );
 
-  Widget _toggle(String title, String sub, bool v, ValueChanged<bool> on) {
-    final p = Pal.of(context);
-    return _rowShell(
-      title,
-      sub,
-      AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        width: 38,
-        height: 20,
-        padding: const EdgeInsets.all(3),
-        alignment: v ? Alignment.centerRight : Alignment.centerLeft,
-        decoration: BoxDecoration(
-          color: p.primary.withValues(alpha: v ? R.selectedFill : 0.04),
-          border: Border.all(color: v ? p.primary : p.muted.withValues(alpha: 0.4)),
-          borderRadius: BorderRadius.circular(4),
-        ),
-        child: Container(width: 12, height: 12, color: v ? p.primary : p.muted),
-      ),
-      onTap: () {
-        HapticFeedback.selectionClick();
-        on(!v);
-      },
-    );
-  }
+  Widget _toggle(String title, String sub, bool v, ValueChanged<bool> on) =>
+      _row(title, sub, trailing: Switch(value: v, onChanged: on), onTap: () => on(!v));
 
   Widget _slider(String title, double v, double min, double max, ValueChanged<double> on, {required String label}) {
     final p = Pal.of(context);
     return Padding(
-      padding: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Text(title, style: R.mono(13, color: p.fg)),
+              Text(title[0].toUpperCase() + title.substring(1), style: _sans(17, p.fg)),
               const Spacer(),
-              Text(
-                label,
-                style: R.mono(10, color: p.primary, w: FontWeight.w700, track: 1),
-              ),
+              Text(label, style: _sans(14, p.muted)),
             ],
           ),
           SliderTheme(
             data: SliderThemeData(
-              trackHeight: 1.5,
+              trackHeight: 14,
               activeTrackColor: p.primary,
-              inactiveTrackColor: p.muted.withValues(alpha: 0.3),
+              inactiveTrackColor: p.primary.withValues(alpha: 0.18),
               thumbColor: p.primary,
               overlayShape: SliderComponentShape.noOverlay,
-              thumbShape: const _SquareThumb(),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 10),
+              trackShape: const RoundedRectSliderTrackShape(),
             ),
-            child: Slider(value: v.clamp(min, max), min: min, max: max, onChanged: on),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Slider(value: v.clamp(min, max), min: min, max: max, onChanged: on),
+            ),
           ),
         ],
       ),
     );
   }
 
+  /// Choice chips, wrapping: names read as words, not shouted codes.
   Widget _segments<T extends Enum>(List<T> values, T current, ValueChanged<T> on) {
     final p = Pal.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      // four per row, so long enums wrap instead of squeezing
-      child: Column(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 8,
         children: [
-          for (var r = 0; r < values.length; r += 4)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(
-                children: [
-                  for (final v in values.skip(r).take(4))
-                    Expanded(
-                      child: GestureDetector(
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          on(v);
-                        },
-                        child: Container(
-                          margin: const EdgeInsets.only(right: 4),
-                          padding: const EdgeInsets.symmetric(vertical: 9),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: p.primary.withValues(alpha: v == current ? R.selectedFill : 0.04),
-                            border: Border.all(color: v == current ? p.primary : p.muted.withValues(alpha: 0.3)),
-                            borderRadius: BorderRadius.circular(R.radius - 3),
-                          ),
-                          child: Text(v.name.toUpperCase(), style: R.eyebrow(v == current ? p.fg : p.muted)),
-                        ),
-                      ),
-                    ),
-                  for (var k = values.skip(r).take(4).length; k < 4; k++) const Expanded(child: SizedBox()),
-                ],
-              ),
+          for (final v in values)
+            ChoiceChip(
+              label: Text(v.name[0].toUpperCase() + v.name.substring(1)),
+              selected: v == current,
+              showCheckmark: v == current,
+              checkmarkColor: p.bg,
+              labelStyle: _sans(14, v == current ? p.bg : p.fg, w: FontWeight.w500),
+              selectedColor: p.primary,
+              backgroundColor: Colors.transparent,
+              side: BorderSide(color: v == current ? p.primary : p.muted.withValues(alpha: 0.4)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              onSelected: (_) {
+                HapticFeedback.selectionClick();
+                on(v);
+              },
             ),
         ],
       ),
@@ -512,16 +562,16 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _text(String title, String value, ValueChanged<String> on) {
     final p = Pal.of(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
       child: Row(
         children: [
-          Text(title, style: R.mono(13, color: p.fg)),
+          Text(title[0].toUpperCase() + title.substring(1), style: _sans(17, p.fg)),
           const SizedBox(width: 16),
           Expanded(
             child: TextFormField(
               initialValue: value,
               textAlign: TextAlign.right,
-              style: R.mono(13, color: p.primary).copyWith(fontFamilyFallback: const ['Jp', 'sans-serif']),
+              style: _sans(16, p.primary).copyWith(fontFamilyFallback: const ['Jp']),
               decoration: InputDecoration(
                 isDense: true,
                 border: UnderlineInputBorder(borderSide: BorderSide(color: p.muted.withValues(alpha: 0.3))),
@@ -594,32 +644,6 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
       ],
-    );
-  }
-}
-
-class _SquareThumb extends SliderComponentShape {
-  const _SquareThumb();
-  @override
-  Size getPreferredSize(bool isEnabled, bool isDiscrete) => const Size(10, 10);
-  @override
-  void paint(
-    PaintingContext context,
-    Offset center, {
-    required Animation<double> activationAnimation,
-    required Animation<double> enableAnimation,
-    required bool isDiscrete,
-    required TextPainter labelPainter,
-    required RenderBox parentBox,
-    required SliderThemeData sliderTheme,
-    required TextDirection textDirection,
-    required double value,
-    required double textScaleFactor,
-    required Size sizeWithOverflow,
-  }) {
-    context.canvas.drawRect(
-      Rect.fromCenter(center: center, width: 10, height: 10),
-      Paint()..color = sliderTheme.thumbColor!,
     );
   }
 }

@@ -35,7 +35,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     }
     WidgetsBinding.instance.addObserver(this);
     Native.on('shown', _shown);
-    Native.on('reset', () => drag.animateTo(0, curve: Curves.easeOutCubic));
+    Native.on('reset', () => springTo(drag, 0));
+    Native.on('wake', _refresh);
   }
 
   @override
@@ -53,8 +54,87 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     Parallax.start();
     battery.value = await Native.battery();
     _loadAlarm();
+    _refresh();
   }
 
+  List<Notif> notifs = [];
+
+  /// Screen on: what arrived while it was dark.
+  Future<void> _refresh() async {
+    battery.value = await Native.battery();
+    if (!await Native.notifAccess()) return;
+    final (l, _, _) = await Native.notifs();
+    if (mounted) setState(() => notifs = [for (final n in l) if (!n.silent) n]);
+  }
+
+  /// Recent notifications, like any lock screen: tap to unlock and open.
+  Widget _shelf(Pal p) {
+    final shown = notifs.take(3).toList();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final n in shown)
+            GestureDetector(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                springTo(drag, 1);
+                Native.unlockOpen(n.key);
+              },
+              child: Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                decoration: BoxDecoration(
+                  color: p.bg.withValues(alpha: 0.62),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(shape: BoxShape.circle, color: p.primary.withValues(alpha: 0.2)),
+                      child: n.icon == null
+                          ? null
+                          : ColorFiltered(
+                              colorFilter: ColorFilter.mode(p.primary, BlendMode.srcIn),
+                              child: Image.memory(n.icon!, width: 16, height: 16, cacheWidth: 48, gaplessPlayback: true),
+                            ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            Native.showPrivate && n.title.isNotEmpty ? n.title : n.app,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: R.sans(14, p.fg, w: FontWeight.w600),
+                          ),
+                          Text(
+                            Native.showPrivate ? (n.text ?? n.app) : 'Unlock to see',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: R.sans(13, p.fg.withValues(alpha: 0.75)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (notifs.length > shown.length)
+            Text('+${notifs.length - shown.length} more', style: R.sans(12.5, p.muted, w: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+
+  final _taps = TapCounter();
   int? alarm; // next alarm, epoch ms
   final Map<String, double> _pinch = {}; // live size while pinching
   final Map<String, Offset> _drag = {}; // live position while dragging
@@ -124,24 +204,22 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     if (widget.editing) return;
+    // Hidden: stop the tickers but keep the drawn scene and its decoded images,
+    // so the next wake shows the lock on the very first frame.
     if (s == AppLifecycleState.paused || s == AppLifecycleState.hidden) {
       Clock.stop();
       Parallax.stop();
-      if (mounted) setState(() => live = false);
-      // hidden lock engine keeps no decoded images; re-decode on show is ~30ms
-      PaintingBinding.instance.imageCache
-        ..clear()
-        ..clearLiveImages();
     }
   }
 
   void _release(double velocity, double height) {
+    final v = -velocity / (height * 0.5);
     if (drag.value > 0.35 || velocity < -600) {
       HapticFeedback.lightImpact();
-      drag.forward();
+      springTo(drag, 1, velocity: v);
       Native.unlock();
     } else {
-      drag.reverse();
+      springTo(drag, 0, velocity: v);
     }
   }
 
@@ -165,6 +243,9 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                 !cfg.clockBuried(
                   cfg.lockClockY,
                   clockHeight(cfg.lockClockStyle, cfg.clockScale, date: cfg.dateFmt) / size.height,
+                  x: _at(cfg, 'clock')!.dx,
+                  w: (0.75 * cfg.wScale('clock')).clamp(0.3, 0.95),
+                  screen: size,
                 );
             final fade = ReverseAnimation(drag);
             final clockTop = size.height * cfg.lockClockY;
@@ -312,9 +393,11 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
             }
           : null,
       onScaleEnd: widget.editing && sel != null ? (_) => _endGesture(sel!) : null,
-      onTap: widget.editing ? () => setState(() => sel = null) : null,
       // same setting as home: double tap puts the screen back to sleep
-      onDoubleTap: !widget.editing && cfg.tapLock ? () => Native.sys('lock') : null,
+      onTapUp: (d) {
+        if (widget.editing) return setState(() => sel = null);
+        if (cfg.tapLock && _taps.tap(d.globalPosition)) Native.sys('lock');
+      },
       onVerticalDragUpdate: widget.editing
           ? null
           : (d) => drag.value = (drag.value - d.delta.dy / (size.height * 0.5)).clamp(0, 1),
@@ -353,6 +436,13 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                     if (!deep) ...cols,
                     if ((!clockBehind || widget.editing) && w.contains('clock'))
                       _free(size, _at(cfg, 'clock')!, item('clock')),
+                    if (!widget.editing && notifs.isNotEmpty)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: pad.bottom + (w.contains('hint') ? 86 : 22),
+                        child: _shelf(p),
+                      ),
                     if (widget.editing)
                       Positioned(left: 0, right: 0, bottom: pad.bottom + 10, child: _editBar(cfg, p))
                     else if (w.contains('hint'))

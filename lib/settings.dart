@@ -112,14 +112,53 @@ class Cfg {
   final bool hour24;
   final DateFmt dateFmt; // date line under the clock, home and lock
 
-  /// True when the subject would hide most of a clock at [y] (fraction of height).
-  bool clockBuried(double y, double h) {
-    if (subjectRows.isEmpty) return false;
-    final n = subjectRows.length;
-    final a = (y * n).floor().clamp(0, n - 1), b = ((y + h) * n).ceil().clamp(a + 1, n);
-    final band = subjectRows.sublist(a, b);
-    return band.reduce((x, z) => x + z) / band.length > 0.35;
+  /// True when the subject would hide the clock, or any one digit of it,
+  /// at top [y] and height [h], centred on [x] with width [w] (all screen
+  /// fractions). The grid is in wallpaper-image space, so the clock's rect is
+  /// mapped through the same cover-fit, crop, zoom and overscan the wallpaper
+  /// is drawn with. Then the clock is drawn in front: depth must never eat a digit.
+  bool clockBuried(double y, double h, {double x = 0.5, double w = 0.7, Size screen = const Size(1, 2)}) {
+    final g = subjectRows;
+    if (g.length != 401) {
+      if (g.isEmpty) return false;
+      // older data, until migrated
+      final n = g.length;
+      final a = (y * n).floor().clamp(0, n - 1), b = ((y + h) * n).ceil().clamp(a + 1, n);
+      final band = g.sublist(a, b);
+      return band.reduce((p, q) => p + q) / band.length > 0.25;
+    }
+    const rows = 40, cols = 10;
+    final aspect = g[400];
+    final W = screen.width, H = screen.height;
+    // BoxFit.cover with Alignment(wallX, wallY)
+    final s0 = W / H > aspect ? W / aspect : H; // displayed image height in px
+    final dh = s0, dw = s0 * aspect;
+    final offX = (W - dw) * (wallX + 1) / 2, offY = (H - dh) * (wallY + 1) / 2;
+    // then Transform.scale(over * zoom) about the centre
+    final over = 1 + 2 * (22 * parallax + 0.025 * W + 6) / W;
+    final k = over * wallZoom;
+    double u(double sx) => ((W / 2 + (sx * W - W / 2) / k) - offX) / dw;
+    double v(double sy) => ((H / 2 + (sy * H - H / 2) / k) - offY) / dh;
+    final r0 = (v(y) * rows).floor().clamp(0, rows - 1), r1 = (v(y + h) * rows).ceil().clamp(r0 + 1, rows);
+    final c0 = (u(x - w / 2) * cols).floor().clamp(0, cols - 1), c1 = (u(x + w / 2) * cols).ceil().clamp(c0 + 1, cols);
+    var sum = 0.0;
+    for (var c = c0; c < c1; c++) {
+      var col = 0.0, peak = 0.0;
+      for (var r = r0; r < r1; r++) {
+        final cell = g[r * cols + c];
+        col += cell;
+        if (cell > peak) peak = cell;
+      }
+      col /= r1 - r0;
+      // a slice (about one digit) mostly hidden, or a solid block of it
+      if (col > 0.35 || peak > 0.85) return true;
+      sum += col;
+    }
+    return sum / (c1 - c0) > 0.25;
   }
+
+  /// Grid data predates the 40×10 format.
+  bool get needsDepthGrid => subject != null && subjectRows.length != 401;
 
   bool get bundled => wall == null;
 
@@ -312,6 +351,14 @@ class Store {
         cfg.value = Cfg.fromJson(jsonDecode(raw));
       } catch (_) {}
     }
+  }
+
+  /// One-time: rebuild the depth grid from the saved cutout (no ML run).
+  static Future<void> migrateDepth() async {
+    final c = cfg.value;
+    if (!c.needsDepthGrid) return;
+    final g = await Native.depthGrid(c.subject!);
+    if (g != null && g.length == 401) await set(cfg.value.copy(subjectRows: g));
   }
 
   static Future<void> set(Cfg c, {bool recolor = false}) async {

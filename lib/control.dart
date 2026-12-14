@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'native.dart';
+import 'notifs.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -28,22 +29,27 @@ class ControlCenterState extends State<ControlCenter> {
   bool torch = false;
   double bright = 0.5;
   bool canBright = false;
+  bool autoBright = false;
   Timer? _debounce;
   Map<String, bool> states = const {};
   (List<Sim>, List<String>) cell = (const [], const []);
 
   /// Called by home when the panel starts opening.
   Future<void> open() async {
-    order = await Store.ccTiles();
     editTiles = false;
-    access = await Native.notifAccess();
-    final (b, can) = await Native.brightness();
-    bright = b;
-    canBright = can;
-    states = await Native.states();
-    cell = await Native.cell();
     Native.on('cc', _changed);
-    if (access) await Native.ccWatch(true);
+    // all at once: the panel is already moving under the finger
+    final r = await Future.wait([Store.ccTiles(), Native.notifAccess(), Native.brightness(), Native.states(), Native.cell()]);
+    order = r[0] as List<String>?;
+    access = r[1] as bool;
+    final b = r[2] as ({double v, bool can, bool auto});
+    bright = b.v;
+    canBright = b.can;
+    autoBright = b.auto;
+    states = r[3] as Map<String, bool>;
+    cell = r[4] as (List<Sim>, List<String>);
+    if (mounted) setState(() {});
+    if (access) Native.ccWatch(true);
     await _load();
   }
 
@@ -84,14 +90,6 @@ class ControlCenterState extends State<ControlCenter> {
     super.dispose();
   }
 
-  String _ago(DateTime t) {
-    final d = DateTime.now().difference(t);
-    if (d.inMinutes < 1) return 'now';
-    if (d.inHours < 1) return '${d.inMinutes}m';
-    if (d.inDays < 1) return '${d.inHours}h';
-    return '${d.inDays}d';
-  }
-
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
@@ -115,7 +113,7 @@ class ControlCenterState extends State<ControlCenter> {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
-                      '${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}',
+                      hhmm(n),
                       style: R.mono(40, color: p.fg, w: FontWeight.w700, track: -1).copyWith(height: 1),
                     ),
                     const SizedBox(width: 12),
@@ -477,9 +475,30 @@ class ControlCenterState extends State<ControlCenter> {
               ),
             ),
           ),
-          Text(
-            '${(bright * 100).round()}',
-            style: R.mono(10, color: p.muted, w: FontWeight.w700),
+          // auto brightness, the same switch as the stock shade's "A"
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () async {
+              HapticFeedback.selectionClick();
+              final on = !autoBright;
+              if (await Native.setAutoBrightness(on)) {
+                setState(() => autoBright = on);
+              } else {
+                canBright = false; // the system asked for permission first
+              }
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              margin: const EdgeInsets.only(left: 6),
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: autoBright ? p.primary : p.muted.withValues(alpha: 0.18),
+              ),
+              child: Text('A', style: R.mono(12, color: autoBright ? p.bg : p.fg, w: FontWeight.w700)),
+            ),
           ),
         ],
       ),
@@ -578,7 +597,13 @@ class ControlCenterState extends State<ControlCenter> {
       children: [
         Row(
           children: [
-            Eyebrow('notifications · ${notifs.length}'),
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text(
+                'Notifications',
+                style: TextStyle(fontFamily: 'sans-serif', fontSize: 15, color: p.fg, fontWeight: FontWeight.w600),
+              ),
+            ),
             const Spacer(),
             if (notifs.any((n) => n.clearable))
               GestureDetector(
@@ -586,95 +611,24 @@ class ControlCenterState extends State<ControlCenter> {
                   HapticFeedback.mediumImpact();
                   Native.notifClear();
                 },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                  child: Text('CLEAR ALL', style: R.eyebrow(p.primary)),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 14),
+                  decoration: BoxDecoration(color: p.muted.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(20)),
+                  child: Text(
+                    'Clear all',
+                    style: TextStyle(fontFamily: 'sans-serif', fontSize: 13, color: p.fg, fontWeight: FontWeight.w600),
+                  ),
                 ),
               ),
           ],
         ),
         const SizedBox(height: 8),
         Expanded(
-          child: notifs.isEmpty
-              ? Center(
-                  child: Text(
-                    '静 · nothing new',
-                    style: R.mono(12, color: p.muted).copyWith(fontFamilyFallback: const ['Jp']),
-                  ),
-                )
-              : ListView.builder(
-                  padding: EdgeInsets.zero,
-                  itemCount: notifs.length,
-                  itemBuilder: (_, i) {
-                    final n = notifs[i];
-                    final row = GestureDetector(
-                      onTap: () {
-                        Native.notifOpen(n.key);
-                        widget.onClose();
-                      },
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: p.bg.withValues(alpha: 0.6),
-                          border: Border.all(color: p.muted.withValues(alpha: 0.2)),
-                          borderRadius: BorderRadius.circular(R.radius),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (n.icon != null)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 2, right: 12),
-                                child: ColorFiltered(
-                                  colorFilter: ColorFilter.mode(p.primary, BlendMode.srcIn),
-                                  child: Image.memory(n.icon!, width: 18, height: 18, cacheWidth: 54),
-                                ),
-                              ),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          n.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: R.mono(13, color: p.fg, w: FontWeight.w700),
-                                        ),
-                                      ),
-                                      Text(_ago(n.time), style: R.mono(10, color: p.muted)),
-                                    ],
-                                  ),
-                                  if (n.text != null && n.text!.isNotEmpty) ...[
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      n.text!,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: R.mono(12, color: p.fg.withValues(alpha: 0.8)).copyWith(height: 1.35),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                    if (!n.clearable) return row;
-                    return Dismissible(
-                      key: ValueKey(n.key),
-                      onDismissed: (_) {
-                        Native.notifDismiss(n.key);
-                        setState(() => notifs.removeAt(i));
-                      },
-                      child: row,
-                    );
-                  },
-                ),
+          child: NotifList(
+            list: notifs,
+            onClose: widget.onClose,
+            onGone: (k) => setState(() => notifs = [for (final n in notifs) if (n.key != k) n]),
+          ),
         ),
       ],
     );

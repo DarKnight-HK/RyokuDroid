@@ -101,6 +101,10 @@ class R {
   static TextStyle eyebrow(Color color, [double s = 1]) =>
       mono(9.5 * s, color: color, w: FontWeight.w700, track: 2.6 * s);
 
+  /// System sans for body text where readability beats the mono look.
+  static TextStyle sans(double size, Color color, {FontWeight w = FontWeight.w400}) =>
+      TextStyle(fontFamily: 'sans-serif', fontSize: size, color: color, fontWeight: w, height: 1.25);
+
   static TextStyle jp(double size, {required Color color}) =>
       TextStyle(fontFamily: 'Jp', fontSize: size, color: color, height: 1);
 }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 
 class App {
@@ -8,13 +10,42 @@ class App {
   final int cat; // ApplicationInfo.category, -1 when the app doesn't declare one
 }
 
+class NotifAction {
+  const NotifAction(this.title, this.reply);
+  final String title;
+  final bool reply; // has a free-form text field (inline reply)
+}
+
 class Notif {
-  Notif(this.key, this.pkg, this.title, this.text, this.time, this.clearable, this.icon);
-  final String key, pkg, title;
-  final String? text;
+  Notif.fromMap(Map m)
+    : key = m['key'],
+      pkg = m['pkg'],
+      app = m['app'] ?? m['pkg'],
+      title = m['title'] ?? '',
+      text = m['text'],
+      sub = m['sub'],
+      time = DateTime.fromMillisecondsSinceEpoch(m['time']),
+      clearable = m['clearable'] == true,
+      ongoing = m['ongoing'] == true,
+      silent = m['silent'] == true,
+      color = (m['color'] as int?) ?? 0,
+      icon = m['icon'] as Uint8List?,
+      large = m['large'] as Uint8List?,
+      picture = m['picture'] as Uint8List?,
+      progress = (m['progress'] as List?)?.cast<int>(),
+      msgs = [for (final x in (m['msgs'] as List? ?? const [])) ((x as List)[0] as String, x[1] as String)],
+      actions = [
+        for (final x in (m['actions'] as List? ?? const []).cast<Map>()) NotifAction(x['title'] ?? '', x['reply'] == true),
+      ];
+  final String key, pkg, app, title;
+  final String? text, sub;
   final DateTime time;
-  final bool clearable;
-  final Uint8List? icon;
+  final bool clearable, ongoing, silent;
+  final int color; // the app's accent, 0 = none
+  final Uint8List? icon, large, picture;
+  final List<int>? progress; // [value, max, indeterminate]
+  final List<(String, String)> msgs; // conversation: (sender, text)
+  final List<NotifAction> actions;
 }
 
 class Media {
@@ -38,6 +69,9 @@ class Native {
   static final _handlers = <String, VoidCallback>{};
   static String? lastDbg;
 
+  /// System setting: notification content may show on the lock screen.
+  static bool showPrivate = true;
+
   /// Native → Dart events: 'home' (home key on home), 'shown' (lock visible).
   static void on(String event, VoidCallback cb) {
     _handlers[event] = cb;
@@ -60,14 +94,30 @@ class Native {
     ];
   }
 
-  static Future<void> launch(String pkg) => _ch.invokeMethod('launch', {'pkg': pkg});
+  /// Last finger-down point anywhere in the app (logical px), set by Shell.
+  static Offset? lastTouch;
+
+  /// Opens like the stock launcher: the app grows out of where it was tapped.
+  static Future<void> launch(String pkg) {
+    final t = lastTouch;
+    return _ch.invokeMethod('launch', {
+      'pkg': pkg,
+      if (t != null) 'rect': [t.dx - 28, t.dy - 28, 56.0, 56.0],
+    });
+  }
   static Future<void> info(String pkg) => _ch.invokeMethod('info', {'pkg': pkg});
   static Future<void> shade() => _ch.invokeMethod('shade');
+  /// Tapped on the lock: ask for unlock, then open that notification.
+  static Future<void> unlockOpen(String key) => _ch.invokeMethod('unlockOpen', {'key': key});
   static Future<void> unlock() => _ch.invokeMethod('unlock');
   static Future<String?> pickImage(String name) => _ch.invokeMethod<String>('pickImage', {'name': name});
   static Future<bool> setLock(bool on) async => await _ch.invokeMethod<bool>('setLock', {'on': on}) ?? false;
   static Future<bool> overlayOk() async => await _ch.invokeMethod<bool>('overlayOk') ?? false;
   static Future<void> requestOverlay() => _ch.invokeMethod('requestOverlay');
+
+  /// 40×10 subject coverage grid of an existing cutout png.
+  static Future<List<double>?> depthGrid(String path) async =>
+      (await _ch.invokeListMethod<num>('depthGrid', {'path': path}))?.map((v) => v.toDouble()).toList();
 
   /// Auto depth cutout for any wallpaper; throws the native message on failure.
   static Future<(String, List<double>)> cutDepth(String path) async {
@@ -86,27 +136,23 @@ class Native {
 
   static Future<(List<Notif>, Media?, bool)> notifs() async {
     final m = await _ch.invokeMapMethod<String, dynamic>('notifs') ?? {};
-    final list = [
-      for (final n in (m['list'] as List? ?? const []).cast<Map>())
-        Notif(
-          n['key'],
-          n['pkg'],
-          n['title'] ?? '',
-          n['text'],
-          DateTime.fromMillisecondsSinceEpoch(n['time']),
-          n['clearable'] == true,
-          n['icon'] as Uint8List?,
-        ),
-    ];
+    final list = [for (final n in (m['list'] as List? ?? const []).cast<Map>()) Notif.fromMap(n)];
     final md = m['media'] as Map?;
     final media = md == null
         ? null
         : Media(md['title'] ?? '', md['artist'] ?? '', md['pkg'] ?? '', md['playing'] == true, md['art'] as Uint8List?);
     lastDbg = m['dbg'] as String?;
+    showPrivate = m['priv'] != false;
     return (list, media, m['dnd'] == true);
   }
 
   static Future<void> notifOpen(String key) => _ch.invokeMethod('notifOpen', {'key': key});
+  static Future<bool> notifAction(String key, int i, {String? reply}) async =>
+      await _ch.invokeMethod<bool>('notifAction', {'key': key, 'i': i, 'reply': reply}) ?? false;
+  static Future<void> notifSnooze(String key, int minutes) => _ch.invokeMethod('notifSnooze', {'key': key, 'min': minutes});
+  /// The CC overlay takes focus only while typing a reply.
+  static Future<void> ccFocus(bool on) => _ch.invokeMethod('ccFocus', {'on': on});
+  static Future<void> notifSettings(String pkg) => _ch.invokeMethod('notifSettings', {'pkg': pkg});
   static Future<void> notifDismiss(String key) => _ch.invokeMethod('notifDismiss', {'key': key});
   static Future<void> notifClear() => _ch.invokeMethod('notifClear');
   static Future<void> media(String a) => _ch.invokeMethod('media', {'a': a});
@@ -114,12 +160,19 @@ class Native {
   static Future<bool> torch(bool on) async => await _ch.invokeMethod<bool>('torch', {'on': on}) ?? false;
   static Future<void> panel(String p) => _ch.invokeMethod('panel', {'p': p});
 
-  static Future<(double, bool)> brightness() async {
+  /// Brightness as the stock slider shows it: perceptual (gamma 2.2), not
+  /// the raw 0–255 level, so the middle of the track looks like the middle.
+  static Future<({double v, bool can, bool auto})> brightness() async {
     final m = await _ch.invokeMapMethod<String, dynamic>('brightness') ?? {};
-    return ((m['v'] as num?)?.toDouble() ?? 0.5, m['can'] == true);
+    final raw = (m['v'] as num?)?.toDouble() ?? 0.5;
+    return (v: math.pow(raw.clamp(0.0, 1.0), 1 / 2.2).toDouble(), can: m['can'] == true, auto: m['auto'] == true);
   }
 
-  static Future<bool> setBrightness(double v) async => await _ch.invokeMethod<bool>('brightness', {'v': v}) ?? false;
+  static Future<bool> setBrightness(double v) async =>
+      await _ch.invokeMethod<bool>('brightness', {'v': math.pow(v.clamp(0.0, 1.0), 2.2).toDouble()}) ?? false;
+
+  static Future<bool> setAutoBrightness(bool on) async =>
+      await _ch.invokeMethod<bool>('brightness', {'auto': on}) ?? false;
 
   static Future<String> wallsDir() async => (await _ch.invokeMethod<String>('wallsDir'))!;
 

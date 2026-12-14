@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' show DisplayFeatureType;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:sensors_plus/sensors_plus.dart';
@@ -233,8 +234,10 @@ class BigClock extends StatelessWidget {
   Widget _face(Pal p, DateTime n) {
     {
       {
+        // 12h hours carry no leading zero (7:20, not 07:20), like every native clock;
+        // the stacked style keeps two digits so its block stays square
         final h = Store.cfg.value.hour24 ? n.hour : (n.hour % 12 == 0 ? 12 : n.hour % 12);
-        final hh = h.toString().padLeft(2, '0');
+        final hh = Store.cfg.value.hour24 || style == ClockStyle.stacked ? h.toString().padLeft(2, '0') : '$h';
         final mm = n.minute.toString().padLeft(2, '0');
         final wd = weekdayJp[n.weekday - 1];
         final cfg = Store.cfg.value;
@@ -309,7 +312,13 @@ class BigClock extends StatelessWidget {
               ..color = main;
             return Text(
               '$hh:$mm',
-              style: TextStyle(fontFamily: 'Bubble', fontSize: 100 * scale, height: 1, foreground: stroke),
+              style: TextStyle(
+                fontFamily: 'Bubble',
+                fontSize: 100 * scale,
+                height: 1,
+                letterSpacing: 5 * scale, // outlines must not run into each other or the colon
+                foreground: stroke,
+              ),
             );
           case ClockStyle.analog:
             return SizedBox.square(
@@ -906,4 +915,38 @@ class DayProgress extends StatelessWidget {
     );
     return Column(mainAxisSize: MainAxisSize.min, children: [bar('DAY', day), bar('YEAR', year)]);
   }
+}
+
+
+/// Double tap without a double-tap recognizer: feed it every plain tap, it
+/// says when one completes a pair (close in time and place). Children keep
+/// their own taps with no added delay.
+class TapCounter {
+  DateTime _last = DateTime(0);
+  Offset _at = Offset.zero;
+
+  bool tap(Offset at) {
+    final now = DateTime.now();
+    final pair = now.difference(_last) < const Duration(milliseconds: 300) && (at - _at).distance < 48;
+    _last = pair ? DateTime(0) : now;
+    _at = at;
+    return pair;
+  }
+}
+
+
+/// Settle a panel the way the platform does: a critically damped spring that
+/// carries the finger's fling [velocity] (in controller units per second),
+/// instead of a fixed-length curve that ignores it.
+TickerFuture springTo(AnimationController c, double target, {double velocity = 0}) {
+  const spring = SpringDescription(mass: 1, stiffness: 520, damping: 2 * 1.0 * 22.8); // ratio 1, ~sqrt(520)
+  return c.animateWith(SpringSimulation(spring, c.value, target, velocity)..tolerance = const Tolerance(distance: 0.001, velocity: 0.01));
+}
+
+
+/// Time as the user set it everywhere (bar, panels): 19:20 or 7:20.
+String hhmm(DateTime n) {
+  final mm = n.minute.toString().padLeft(2, '0');
+  if (Store.cfg.value.hour24) return '${n.hour.toString().padLeft(2, '0')}:$mm';
+  return '${n.hour % 12 == 0 ? 12 : n.hour % 12}:$mm';
 }

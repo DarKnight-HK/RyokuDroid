@@ -7,11 +7,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
-import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
 
 class LockActivity : FlutterActivity() {
-    private var channel: MethodChannel? = null
+    private val channel get() = RyokuApp.lockChannel
 
     // Fingerprint/face unlocks the keyguard underneath us; USER_PRESENT is the
     // signal, so the lock leaves at the same moment with no extra swipe.
@@ -43,27 +41,16 @@ class LockActivity : FlutterActivity() {
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)
         window.setWindowAnimations(0)
         registerReceiver(present, IntentFilter(Intent.ACTION_USER_PRESENT))
+        RyokuApp.lockActivity = this
     }
 
     override fun onDestroy() {
         unregisterReceiver(present)
+        if (RyokuApp.lockActivity === this) RyokuApp.lockActivity = null
         super.onDestroy()
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i) }
-
-    override fun configureFlutterEngine(engine: FlutterEngine) {
-        super.configureFlutterEngine(engine)
-        channel = MethodChannel(engine.dartExecutor.binaryMessenger, "ryoku/native").apply {
-            setMethodCallHandler { call, result ->
-                if (Natives.handle(this@LockActivity, call, result)) return@setMethodCallHandler
-                when (call.method) {
-                    "unlock" -> { unlock(); result.success(true) }
-                    else -> result.notImplemented()
-                }
-            }
-        }
-    }
 
     override fun onResume() {
         super.onResume()
@@ -74,7 +61,7 @@ class LockActivity : FlutterActivity() {
         channel?.invokeMethod("shown", null)
     }
 
-    private fun unlock() {
+    fun unlock() {
         val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (!km.isKeyguardLocked) return leave()
         // secure keyguard: hand off to the system PIN/fingerprint, then leave

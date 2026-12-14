@@ -48,7 +48,13 @@ class BarService : AccessibilityService() {
     private val events = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
-                Intent.ACTION_SCREEN_OFF -> main.removeCallbacks(tick)
+                Intent.ACTION_SCREEN_OFF -> {
+                    main.removeCallbacks(tick)
+                    closeCc()
+                    // this service is bound at high priority, the app's own receiver
+                    // can be deferred (first sleep after an update): raise the lock from here too
+                    (application as RyokuApp).let { if (it.lockOn) it.showLock() }
+                }
                 Intent.ACTION_SCREEN_ON -> { main.removeCallbacks(tick); tick.run() }
                 Intent.ACTION_AIRPLANE_MODE_CHANGED, "android.net.conn.CONNECTIVITY_CHANGE" -> main.postDelayed({ refreshNet() }, 800)
                 Intent.ACTION_BATTERY_CHANGED -> {
@@ -161,8 +167,33 @@ class BarService : AccessibilityService() {
         return null
     }
 
+    /**
+     * Display off, straight from DisplayManager: a direct callback, never stuck
+     * behind a busy broadcast queue (an app update floods it, and SCREEN_OFF
+     * then arrives after the user has already woken the phone).
+     */
+    private val display = object : android.hardware.display.DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            if (id != android.view.Display.DEFAULT_DISPLAY) return
+            val st = getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(id)?.state
+            val app = application as RyokuApp
+            if (st == android.view.Display.STATE_OFF || st == android.view.Display.STATE_DOZE) {
+                closeCc()
+                if (app.lockOn) app.showLock()
+            } else if (st == android.view.Display.STATE_ON && LockOverlay.showing) {
+                RyokuApp.lockChannel?.invokeMethod("wake", null) // fresh notifications, battery
+            } else if (st == android.view.Display.STATE_ON && app.lockOn && !LockOverlay.showing &&
+                getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+                app.showLock() // safety net: the off signal was missed, never leave the stock lock up
+            }
+        }
+    }
+
     override fun onServiceConnected() {
         instance = this
+        getSystemService(android.hardware.display.DisplayManager::class.java).registerDisplayListener(display, main)
         val wm = getSystemService(WindowManager::class.java)
         val h = statusBarHeight()
         val v = Bar(this, h)
@@ -196,9 +227,11 @@ class BarService : AccessibilityService() {
             // the stock shade got pulled from the very top edge: swap in ours,
             // unless the user asked for the system shade from the control center
             if (System.currentTimeMillis() > allowShadeUntil) {
-                performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-                main.removeCallbacks(swap)
-                main.postDelayed(swap, 220) // after the shade has collapsed
+                // SystemUI watches top-edge swipes itself, so its shade always starts
+                // to open. Ours is an overlay above it: cover it on this very event
+                // and collapse it unseen underneath.
+                collapseShade(0) // first, while the shade still has focus
+                openCc()
             }
             return
         }
@@ -211,6 +244,9 @@ class BarService : AccessibilityService() {
             windows.firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
                 ?.root?.let { r -> r.packageName?.toString().also { r.recycle() } }
         } catch (_: Exception) { null } ?: return
+        // something opened an app (a notification action, a tile): never leave it hidden under us
+        if (cc.showing && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg != ccOver && pkg != packageName && e.packageName == pkg) closeCc()
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) retint()
         if (pkg == fg) return
         fg = pkg
@@ -220,7 +256,25 @@ class BarService : AccessibilityService() {
     }
 
     private val rect = android.graphics.Rect()
-    private val swap = Runnable { openCc() }
+
+    /** SystemUI ignores a collapse while its open animation runs: keep asking until it's down. */
+    private fun collapseShade(n: Int) {
+        // some ROMs ignore DISMISS_NOTIFICATION_SHADE; back always collapses the
+        // shade while it holds focus (ours never takes it), and is only sent
+        // while the shade is really open, so it can't reach the app behind
+        if (n == 0) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        else if (shadeFocused()) performGlobalAction(GLOBAL_ACTION_BACK)
+        if (n < 8) main.postDelayed({ if (shadeOpen()) collapseShade(n + 1) }, 120L)
+    }
+
+    /** The shade itself holds input focus, so a back press goes to it and nowhere else. */
+    private fun shadeFocused(): Boolean = try {
+        val full = resources.displayMetrics.heightPixels * 0.6
+        windows.any { w ->
+            w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && w.isFocused &&
+                w.getBoundsInScreen(rect).let { rect.height() > full }
+        }
+    } catch (_: Exception) { false }
 
     /** Shade expanded = a SystemUI window covering most of the screen. */
     private fun shadeOpen(): Boolean = try {
@@ -293,6 +347,7 @@ class BarService : AccessibilityService() {
         val pal = cfg?.optJSONObject("pal")
         bar?.apply {
             showDay = cfg?.optBoolean("barDay", true) ?: true
+            time = SimpleDateFormat(if (cfg?.optBoolean("hour24", true) != false) "HH:mm" else "h:mm", Locale.getDefault())
             showNet = cfg?.optBoolean("barNet", true) ?: true
             showPct = cfg?.optBoolean("barPct", true) ?: true
             bg = pal?.optLong("bg")?.toInt() ?: 0xFF1D1108.toInt()
@@ -303,10 +358,29 @@ class BarService : AccessibilityService() {
         }
     }
 
+    /** The control center, drawn above apps *and* the stock shade. */
+    private var ccOver = "" // app in front when the control center opened
+    private val cc = EngineOverlay("RyokuCc", transparent = true, focusable = false) {
+        RyokuApp.ccChannel?.invokeMethod("ccClose", null)
+    }
+
     fun openCc() {
-        startActivity(Intent(this, CcActivity::class.java).addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-        ))
+        val e = (application as RyokuApp).warmCcEngine()
+        if (!cc.show(this, e)) return
+        ccOver = fg
+        ccOpen = true
+        RyokuApp.ccChannel?.invokeMethod("ccOpen", null)
+    }
+
+    /** Instant, no animation: used once Dart has animated out, or before launching something. */
+    /** The reply field wants the keyboard: only then may the overlay take focus. */
+    fun ccFocus(on: Boolean) = cc.focus(this, on)
+
+    fun closeCc() {
+        if (!cc.showing) return
+        cc.hide(this)
+        ccOpen = false
+        RyokuApp.ccChannel?.invokeMethod("ccHidden", null)
     }
 
     @SuppressLint("DiscouragedApi", "InternalInsetResource")
@@ -319,6 +393,9 @@ class BarService : AccessibilityService() {
 
     override fun onDestroy() {
         instance = null
+        getSystemService(android.hardware.display.DisplayManager::class.java).unregisterDisplayListener(display)
+        closeCc()
+        LockOverlay.hide(this)
         main.removeCallbacks(tick)
         try { unregisterReceiver(events) } catch (_: Exception) {}
         bar?.let { getSystemService(WindowManager::class.java).removeView(it) }
@@ -345,7 +422,7 @@ class BarService : AccessibilityService() {
         private val bold = Typeface.createFromAsset(c.assets, "flutter_assets/assets/fonts/JetBrainsMonoNerdFont-Bold.ttf")
         private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply { hinting = Paint.HINTING_OFF }
         private val ts = Store.textScale(c)
-        private val time = SimpleDateFormat("HH:mm", Locale.getDefault())
+        var time = SimpleDateFormat("HH:mm", Locale.getDefault())
         private val day = SimpleDateFormat("EEE d", Locale.US)
         private val r = RectF()
         private var downY = 0f

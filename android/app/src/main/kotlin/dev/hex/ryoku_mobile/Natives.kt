@@ -2,6 +2,7 @@ package dev.hex.ryoku_mobile
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
@@ -46,22 +47,43 @@ object Natives {
         }
     }
 
+    /**
+     * The system's own app-open motion: the window grows out of the tapped
+     * icon (x, y, w, h in logical px from Flutter), exactly like the stock
+     * launcher. Without bounds the default transition is used.
+     */
+    private fun launchOptions(a: Context, call: MethodCall): android.os.Bundle? {
+        val r = call.argument<List<Double>>("rect") ?: return null
+        val d = a.resources.displayMetrics.density
+        val (x, y, w, h) = r.map { (it * d).toInt() }
+        val v = (a as? Activity)?.window?.decorView ?: return null
+        return android.app.ActivityOptions.makeClipRevealAnimation(v, x, y, w.coerceAtLeast(1), h.coerceAtLeast(1)).toBundle()
+    }
+
     fun invalidateApps() { appCache = null; appsVersion++ }
 
-    fun handle(a: Activity, call: MethodCall, result: MethodChannel.Result): Boolean {
+    val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Start from any context: services and the lock overlay need a new task. */
+    fun start(a: Context, i: Intent, opts: android.os.Bundle? = null) {
+        if (a !is Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        a.startActivity(i, opts)
+    }
+
+    fun handle(a: Context, call: MethodCall, result: MethodChannel.Result): Boolean {
         when (call.method) {
             "apps" -> io.execute {
                 val list = appCache ?: listApps(a).also { appCache = it }
-                a.runOnUiThread { result.success(list) }
+                main.post { result.success(list) }
             }
             "appsVersion" -> result.success(appsVersion)
             "launch" -> {
                 val i = a.packageManager.getLaunchIntentForPackage(call.argument<String>("pkg")!!)
-                if (i != null) a.startActivity(i)
+                if (i != null) start(a, i, launchOptions(a, call))
                 result.success(i != null)
             }
             "info" -> {
-                a.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + call.argument<String>("pkg"))))
+                start(a, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + call.argument<String>("pkg"))))
                 result.success(true)
             }
             "battery" -> {
@@ -125,14 +147,14 @@ object Natives {
     }
 
     @SuppressLint("WrongConstant")
-    private fun expandShade(a: Activity) {
+    private fun expandShade(a: Context) {
         try {
             val sb = a.getSystemService("statusbar")
             Class.forName("android.app.StatusBarManager").getMethod("expandNotificationsPanel").invoke(sb)
         } catch (_: Exception) {}
     }
 
-    private fun listApps(a: Activity): List<Map<String, Any>> {
+    private fun listApps(a: Context): List<Map<String, Any>> {
         val pm = a.packageManager
         val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val size = 96

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'control.dart';
 import 'native.dart';
+import 'widgets.dart';
 import 'settings.dart';
 
 /// Control center pulled down over another app (CcActivity). Same panel as on
@@ -22,18 +23,24 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
     super.initState();
     Native.on('ccOpen', _open);
     Native.on('ccClose', _close);
+    // taken down natively (an app or the stock shade is opening): be closed next time
+    Native.on('ccHidden', () {
+      a.value = 0;
+      key.currentState?.close();
+    });
   }
 
   Future<void> _open() async {
-    await Store.load(); // palette may have changed since this engine started
+    // open on the finger's frame; a palette change since last time lands a beat later
     a.value = 0;
-    a.animateTo(1, curve: Curves.easeOutCubic);
+    springTo(a, 1);
     key.currentState?.open();
+    Store.load();
   }
 
   Future<void> _close() async {
     if (a.status == AnimationStatus.reverse) return;
-    await a.animateBack(0, curve: Curves.easeInCubic);
+    await springTo(a, 0);
     key.currentState?.close();
     Native.ccDone();
   }
@@ -44,7 +51,7 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
 
   void _drag(double dy) => a.value = (a.value + dy / _h).clamp(0.0, 1.0);
 
-  void _settle(double v) => (v < -300 || (v <= 300 && a.value < 0.6)) ? _close() : a.animateTo(1);
+  void _settle(double v) => (v < -300 || (v <= 300 && a.value < 0.6)) ? _close() : springTo(a, 1, velocity: v / _h);
 
   @override
   void dispose() {

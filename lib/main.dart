@@ -80,10 +80,19 @@ class Shell extends StatelessWidget {
               selectionColor: c.pal.primary.withValues(alpha: 0.35),
             ),
             splashFactory: NoSplash.splashFactory,
+            // the platform's own page motion (Android 14+ fade-forwards), not a custom one
+            pageTransitionsTheme: const PageTransitionsTheme(
+              builders: {TargetPlatform.android: FadeForwardsPageTransitionsBuilder()},
+            ),
           ),
-          builder: (ctx, w) => MediaQuery(
-            data: MediaQuery.of(ctx).copyWith(textScaler: TextScaler.linear(c.textScale)),
-            child: w!,
+          builder: (ctx, w) => Listener(
+            // where the finger went down: app launches grow out of that spot
+            onPointerDown: (e) => Native.lastTouch = e.position,
+            behavior: HitTestBehavior.translucent,
+            child: MediaQuery(
+              data: MediaQuery.of(ctx).copyWith(textScaler: TextScaler.linear(c.textScale)),
+              child: w!,
+            ),
           ),
           home: child,
         ),
@@ -185,6 +194,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    Store.migrateDepth();
     Native.on('home', _homePressed);
     Native.onHide = (pkgs) async {
       final h = await Store.hidden();
@@ -358,13 +368,13 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
 
   void openSheet() {
     HapticFeedback.lightImpact();
-    sheet.animateTo(1, curve: Curves.easeOutCubic);
+    springTo(sheet, 1);
   }
 
-  void closeSheet({bool instant = false}) {
+  void closeSheet({bool instant = false, double velocity = 0}) {
     launcherKey.currentState?.reset();
     FocusManager.instance.primaryFocus?.unfocus();
-    instant ? sheet.value = 0 : sheet.animateTo(0, curve: Curves.easeOutCubic);
+    instant ? sheet.value = 0 : springTo(sheet, 0, velocity: velocity);
   }
 
   /// finger drag in pixels (positive = down) → sheet position
@@ -374,13 +384,16 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   }
 
   void _settle(double velocity) {
+    final v = -velocity / (MediaQuery.sizeOf(context).height * 0.6); // px/s → sheet units/s
     if (velocity < -300 || (velocity.abs() <= 300 && sheet.value > 0.5)) {
       if (sheet.value < 1) HapticFeedback.lightImpact();
-      sheet.animateTo(1, curve: Curves.easeOutCubic);
+      springTo(sheet, 1, velocity: v);
     } else {
-      closeSheet();
+      closeSheet(velocity: v);
     }
   }
+
+  final _taps = TapCounter();
 
   void _launch(App a) {
     HapticFeedback.selectionClick();
@@ -412,10 +425,11 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   void openCc() {
     HapticFeedback.lightImpact();
     _ccStart();
-    cc.animateTo(1, curve: Curves.easeOutCubic);
+    springTo(cc, 1);
   }
 
-  void closeCc({bool instant = false}) => instant ? cc.value = 0 : cc.animateTo(0, curve: Curves.easeOutCubic);
+  void closeCc({bool instant = false, double velocity = 0}) =>
+      instant ? cc.value = 0 : springTo(cc, 0, velocity: velocity);
 
   void _ccDrag(double dy) {
     _ccStart();
@@ -424,11 +438,12 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   }
 
   void _ccSettle(double velocity) {
+    final v = velocity / (MediaQuery.sizeOf(context).height * 0.6);
     if (velocity > 300 || (velocity.abs() <= 300 && cc.value > 0.5)) {
       if (cc.value < 1) HapticFeedback.lightImpact();
-      cc.animateTo(1, curve: Curves.easeOutCubic);
+      springTo(cc, 1, velocity: v);
     } else {
-      closeCc();
+      closeCc(velocity: v);
     }
   }
 
@@ -660,13 +675,14 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               onPointerDown: (_) => _lockTimer?.cancel(),
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: editing ? _exitEdit : null,
-                onDoubleTap: editing || !cfg.tapLock
-                    ? null
-                    : () {
-                        _lockTimer?.cancel();
-                        _lockTimer = Timer(const Duration(milliseconds: 280), () => Native.sys('lock'));
-                      },
+                // Plain taps only: a double-tap recognizer here would hold the
+                // arena and delay every icon tap below it by ~300ms.
+                onTapUp: (d) {
+                  if (editing) return _exitEdit();
+                  if (!cfg.tapLock || !_taps.tap(d.globalPosition)) return;
+                  _lockTimer?.cancel();
+                  _lockTimer = Timer(const Duration(milliseconds: 220), () => Native.sys('lock'));
+                },
                 onVerticalDragStart: editing ? null : (_) => _dragDir = sheet.value > 0 ? -1 : (cc.value > 0 ? 1 : 0),
                 onVerticalDragUpdate: editing
                     ? null
@@ -699,6 +715,9 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                           middleInFront: cfg.clockBuried(
                             cfg.clockY,
                             clockHeight(cfg.clockStyle, cfg.clockScale, date: cfg.dateFmt) / size.height,
+                            x: 0.5,
+                            w: (0.75 * cfg.clockScale).clamp(0.3, 0.95),
+                            screen: size,
                           ),
                           middle: Stack(
                             children: [
@@ -959,7 +978,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               valueListenable: Clock.now,
               builder: (_, n, _) => Row(
                 children: [
-                  Text('${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}', style: t(14)),
+                  Text(hhmm(n), style: t(14)),
                   if (cfg.barDay) ...[
                     const SizedBox(width: 8),
                     Container(width: 3, height: 3, color: p.primary),

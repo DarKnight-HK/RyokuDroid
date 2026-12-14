@@ -51,16 +51,14 @@
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"/>
         <activity
-            android:name=".CcActivity"
+            android:name=".UnlockActivity"
             android:exported="false"
             android:launchMode="singleInstance"
-            android:taskAffinity="dev.hex.ryoku.cc"
+            android:taskAffinity="dev.hex.ryoku.unlock"
             android:excludeFromRecents="true"
             android:noHistory="true"
-            android:screenOrientation="portrait"
-            android:theme="@style/CcTheme"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
-            android:hardwareAccelerated="true"/>
+            android:showWhenLocked="true"
+            android:theme="@style/CcTheme"/>
         <service
             android:name=".BarService"
             android:exported="true"

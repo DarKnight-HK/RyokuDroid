@@ -27,6 +27,7 @@ open class MainActivity : FlutterActivity() {
         channel = MethodChannel(engine.dartExecutor.binaryMessenger, "ryoku/native")
         channel.setMethodCallHandler { call, result ->
             if (Natives.handle(this, call, result)) return@setMethodCallHandler
+            if (CcNatives.handle(this, channel, call, result)) return@setMethodCallHandler
             when (call.method) {
                 "pickImage" -> {
                     pending = result
@@ -45,80 +46,12 @@ open class MainActivity : FlutterActivity() {
                     startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                     result.success(true)
                 }
+                "depthGrid" -> Natives.io.execute {
+                    val g = Depth.grid(call.argument<String>("path")!!)
+                    runOnUiThread { result.success(g) }
+                }
                 "cutDepth" -> Depth.cut(this, call.argument<String>("path")!!) { path, err ->
                     runOnUiThread { if (path != null) result.success(path) else result.error("depth", err, null) }
-                }
-                // ------------------------------------------------ control center
-                "ccWatch" -> {
-                    NotifService.onChange = if (call.argument<Boolean>("on") == true) {
-                        { runOnUiThread { channel.invokeMethod("cc", null) } }
-                    } else null
-                    result.success(true)
-                }
-                "notifAccess" -> {
-                    val on = NotificationManagerCompatLite.enabled(this)
-                    // granted but not bound (e.g. after an update): ask the system to bind again
-                    if (on && NotifService.instance == null) {
-                        android.service.notification.NotificationListenerService.requestRebind(
-                            android.content.ComponentName(this, NotifService::class.java)
-                        )
-                    }
-                    result.success(on)
-                }
-                "requestNotifAccess" -> {
-                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); result.success(true)
-                }
-                "notifs" -> Natives.io.execute {
-                    val l = NotifService.list()
-                    val m = NotifService.media()
-                    val dbg = "conn=${NotifService.instance != null} ${NotifService.lastError}"
-                    runOnUiThread { result.success(mapOf("list" to l, "media" to m, "dnd" to NotifService.dndOn(), "dbg" to dbg)) }
-                }
-                "notifOpen" -> result.success(NotifService.open(call.argument<String>("key")!!))
-                "notifDismiss" -> { NotifService.dismiss(call.argument<String>("key")!!); result.success(true) }
-                "notifClear" -> { NotifService.dismissAll(); result.success(true) }
-                "media" -> { NotifService.mediaAction(call.argument<String>("a")!!); result.success(true) }
-                "dnd" -> { NotifService.dnd(call.argument<Boolean>("on") == true); result.success(true) }
-                "torch" -> {
-                    val cm = getSystemService(android.hardware.camera2.CameraManager::class.java)
-                    val id = cm.cameraIdList.firstOrNull {
-                        cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                    }
-                    try { if (id != null) cm.setTorchMode(id, call.argument<Boolean>("on") == true) } catch (_: Exception) {}
-                    result.success(id != null)
-                }
-                "brightness" -> {
-                    val v = call.argument<Double>("v")
-                    if (v == null) {
-                        val cur = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-                        result.success(mapOf("v" to cur / 255.0, "can" to Settings.System.canWrite(this)))
-                    } else if (Settings.System.canWrite(this)) {
-                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-                        Settings.System.putInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, (v * 255).toInt().coerceIn(1, 255))
-                        result.success(true)
-                    } else {
-                        startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
-                        result.success(false)
-                    }
-                }
-                "panel" -> {
-                    val action = when (call.argument<String>("p")) {
-                        "wifi" -> Settings.Panel.ACTION_WIFI
-                        "internet" -> Settings.Panel.ACTION_INTERNET_CONNECTIVITY
-                        "volume" -> Settings.Panel.ACTION_VOLUME
-                        "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
-                        "display" -> Settings.ACTION_DISPLAY_SETTINGS
-                        "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY
-                        "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
-                        "hotspot" -> "android.settings.TETHER_SETTINGS"
-                        "cast" -> Settings.ACTION_CAST_SETTINGS
-                        "music" -> "com.google.android.googlequicksearchbox.MUSIC_SEARCH"
-                        else -> Settings.ACTION_SETTINGS
-                    }
-                    try { startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {
-                        startActivity(Intent(Settings.ACTION_SETTINGS))
-                    }
-                    result.success(true)
                 }
                 "wallsDir" -> result.success(getExternalFilesDir("walls")!!.apply { mkdirs() }.absolutePath)
                 "blur" -> Natives.io.execute {
@@ -155,7 +88,6 @@ open class MainActivity : FlutterActivity() {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     result.success(true)
                 }
-                "ccDone" -> { if (this is CcActivity) quietFinish(); result.success(true) }
                 "previewLock" -> { (application as RyokuApp).showLock(preview = true); result.success(true) }
                 else -> result.notImplemented()
             }
@@ -242,7 +174,7 @@ open class MainActivity : FlutterActivity() {
     // Home pressed while already home: close the launcher sheet.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!::channel.isInitialized || this is CcActivity) return
+        if (!::channel.isInitialized) return
         val hide = intent.getStringArrayExtra("hide")
         if (hide != null) channel.invokeMethod("hide", hide.toList()) else channel.invokeMethod("home", null)
     }
