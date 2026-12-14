@@ -216,9 +216,9 @@ class LauncherState extends State<Launcher> {
                                 ),
                                 child: Row(
                                   children: [
-                                    Text(cats[i].jp, style: R.jp(12, color: cat == i ? p.primary : p.muted)),
+                                    Mark(cats[i].jp, size: 12, color: cat == i ? p.primary : p.muted),
                                     const SizedBox(width: 7),
-                                    Text(cats[i].name.toUpperCase(), style: R.eyebrow(cat == i ? p.fg : p.muted, 0.9)),
+                                    Text(R.label(cats[i].name), style: R.caption(cat == i ? p.fg : p.muted, 0.95)),
                                   ],
                                 ),
                               ),
@@ -312,7 +312,7 @@ class LauncherState extends State<Launcher> {
             children: [
               Padding(
                 padding: const EdgeInsets.only(left: 8, bottom: 8),
-                child: Text('FREQUENT · 常用', style: R.eyebrow(p.muted).copyWith(fontFamilyFallback: const ['Jp'])),
+                child: Text(R.k('FREQUENT · 常用', 'FREQUENT'), style: R.eyebrow(p.muted).copyWith(fontFamilyFallback: const ['Jp'])),
               ),
               Row(
                 children: [
@@ -501,7 +501,7 @@ class LauncherState extends State<Launcher> {
               ),
             )
           else
-            Text('検索', style: R.jp(12, color: p.muted)),
+            Mark('検索', size: 12, color: p.muted),
         ],
       ),
     );
@@ -543,7 +543,7 @@ class _Row extends StatelessWidget {
                 style: R.mono(13.5, color: p.fg.withValues(alpha: 0.92)),
               ),
             ),
-            if (tag != null) Text(tag.jp, style: R.jp(12, color: p.muted.withValues(alpha: 0.7))),
+            if (tag != null && R.look.kanji) Text(tag.jp, style: R.jp(12, color: p.muted.withValues(alpha: 0.7))),
             const SizedBox(width: 6),
           ],
         ),

@@ -111,17 +111,73 @@ Future<int> _seed(Uint8List rgba) async {
   return Score.score(q.colorToCount, desired: 1).first;
 }
 
-/// Structural tokens from ryoku's Style.qml.
+/// The launcher's built-in themes. Each is one tap in Settings → Theme and
+/// sets the interface look plus a matching set of clock, icon and widget
+/// choices (all of which stay editable afterwards).
+enum UiTheme { strata, ryoku, mono, pop }
+
+/// How interface text and decoration are drawn under a theme.
+@immutable
+class Look {
+  const Look({required this.name, required this.mono, required this.kanji, required this.round});
+  final String name;
+  final bool mono; // interface text in the monospace face (else the system sans)
+  final bool kanji; // decorative kanji marks beside labels and controls
+  final double round; // corner radius of panels and controls
+
+  static const strata = Look(name: 'Strata', mono: false, kanji: false, round: 18);
+  static const ryoku = Look(name: 'Ryoku', mono: true, kanji: true, round: 8);
+  static const mono_ = Look(name: 'Mono', mono: false, kanji: false, round: 12);
+  static const pop = Look(name: 'Pop', mono: false, kanji: false, round: 24);
+
+  static Look of(UiTheme t) => switch (t) {
+    UiTheme.strata => strata,
+    UiTheme.ryoku => ryoku,
+    UiTheme.mono => mono_,
+    UiTheme.pop => pop,
+  };
+}
+
+/// Structural tokens. The current [look] decides the interface face: the
+/// monospace one for Ryoku, the system sans (with the mono face behind it
+/// for the icon glyphs it carries) for the others.
 class R {
-  static const radius = 8.0;
+  static Look look = Look.strata;
+  static double get radius => look.mono ? 8.0 : 14.0;
   static const selectedFill = 0.18;
 
+  /// Interface text. Named for the Ryoku look; under the other looks it is
+  /// the system sans, a touch larger and with most of the tracking taken out,
+  /// and icon glyphs still come from the mono face.
   static TextStyle mono(double size, {required Color color, FontWeight w = FontWeight.w400, double track = 0}) =>
+      look.mono
+      ? digits(size, color: color, w: w, track: track)
+      : TextStyle(
+          fontFamily: 'sans-serif',
+          fontFamilyFallback: const ['Mono', 'Jp'],
+          fontSize: size * 1.06,
+          color: color,
+          fontWeight: w,
+          letterSpacing: track * 0.3,
+        );
+
+  /// The monospace face whatever the look: clock faces and other digits that
+  /// must keep their width.
+  static TextStyle digits(double size, {required Color color, FontWeight w = FontWeight.w400, double track = 0}) =>
       TextStyle(fontFamily: 'Mono', fontSize: size, color: color, fontWeight: w, letterSpacing: track);
 
-  /// Eyebrow label text: mono, uppercase (caller), wide tracking.
-  static TextStyle eyebrow(Color color, [double s = 1]) =>
-      mono(9.5 * s, color: color, w: FontWeight.w700, track: 2.6 * s);
+  /// Small section label: mono with wide tracking for Ryoku, a quieter sans
+  /// caption for the others (callers upper-case it).
+  static TextStyle eyebrow(Color color, [double s = 1]) => look.mono
+      ? digits(9.5 * s, color: color, w: FontWeight.w700, track: 2.6 * s)
+      : TextStyle(
+          fontFamily: 'sans-serif',
+          fontFamilyFallback: const ['Mono', 'Jp'],
+          fontSize: 10.5 * s,
+          color: color,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0.9 * s,
+        );
 
   /// System sans for body text where readability beats the mono look.
   static TextStyle sans(double size, Color color, {FontWeight w = FontWeight.w400}) =>
@@ -129,4 +185,68 @@ class R {
 
   static TextStyle jp(double size, {required Color color}) =>
       TextStyle(fontFamily: 'Jp', fontSize: size, color: color, height: 1);
+
+  /// A short control label: capitals under Ryoku, the word written out
+  /// properly under the other looks ("wifi" → "Wi-Fi").
+  static String label(String s) {
+    if (look.mono) return s.toUpperCase();
+    const words = {
+      'wifi': 'Wi-Fi', 'bt': 'Bluetooth', 'dnd': 'Do not disturb', 'shot': 'Screenshot', //
+      'saver': 'Battery saver', 'night': 'Night light', 'song': 'Song search', 'record': 'Screen record',
+    };
+    return words[s] ?? (s.isEmpty ? s : s[0].toUpperCase() + s.substring(1));
+  }
+
+  /// The small text under a control: [eyebrow] under Ryoku, a quiet sans caption otherwise.
+  static TextStyle caption(Color color, [double s = 1]) =>
+      look.mono ? eyebrow(color, s) : sans(11.5 * s, color, w: FontWeight.w500).copyWith(height: 1.1);
+
+  /// A decorative kanji under Ryoku, its plain-language stand-in otherwise.
+  static String k(String kanji, String plain) => look.kanji ? kanji : plain;
+}
+
+/// What each decorative kanji means, as an icon, for every look but Ryoku's.
+const kanjiIcons = <String, IconData>{
+  '件': Icons.widgets_outlined,
+  '壁': Icons.wallpaper_rounded,
+  '切': Icons.crop_rounded,
+  '錠': Icons.lock_outline_rounded,
+  '設': Icons.settings_outlined,
+  '完': Icons.check_rounded,
+  '戻': Icons.restart_alt_rounded,
+  '消': Icons.close_rounded,
+  '力': Icons.push_pin_outlined,
+  '外': Icons.remove_circle_outline_rounded,
+  '隠': Icons.visibility_off_outlined,
+  '情': Icons.info_outline_rounded,
+  '選': Icons.photo_library_outlined,
+  '層': Icons.layers_outlined,
+  '帯': Icons.space_bar_rounded,
+  '鍵': Icons.key_rounded,
+  '見': Icons.visibility_outlined,
+  '探': Icons.search_rounded,
+  '検索': Icons.search_rounded,
+  '数': Icons.pin_outlined,
+  '字': Icons.password_rounded,
+  '紋': Icons.pattern_rounded,
+  '全': Icons.apps_rounded,
+  '話': Icons.forum_outlined,
+  '映': Icons.play_circle_outline_rounded,
+  '遊': Icons.sports_esports_outlined,
+  '具': Icons.handyman_outlined,
+  '他': Icons.more_horiz_rounded,
+  '通知': Icons.notifications_none_rounded,
+};
+
+/// A decorative mark: the kanji under the Ryoku look, its icon under the others.
+class Mark extends StatelessWidget {
+  const Mark(this.glyph, {super.key, this.size = 16, required this.color});
+  final String glyph;
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => R.look.kanji || !kanjiIcons.containsKey(glyph)
+      ? Text(glyph, style: R.jp(size, color: color))
+      : Icon(kanjiIcons[glyph], size: size * 1.25, color: color);
 }

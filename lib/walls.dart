@@ -90,7 +90,7 @@ class _WallsPageState extends State<WallsPage> {
           children: [
             Row(
               children: [
-                Text('壁', style: R.jp(28, color: p.primary)),
+                Mark('壁', size: 24, color: p.primary),
                 const SizedBox(width: 12),
                 Text('WALLPAPERS', style: R.eyebrow(p.muted, 1.2)),
                 const Spacer(),
@@ -285,7 +285,7 @@ class _WallhavenState extends State<_Wallhaven> with AutomaticKeepAliveClientMix
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
           child: Row(
             children: [
-              Text('探', style: R.jp(14, color: p.primary)),
+              Mark('探', size: 14, color: p.primary),
               const SizedBox(width: 10),
               Expanded(
                 child: TextField(

@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="bar_desc">Draws the Ryoku status bar over every app and opens the Ryoku control center when you pull it down. It only checks which app is in front and whether the system status bar is showing, so it can hide over fullscreen apps and Ryoku itself. It never reads what is on screen.</string>
+    <string name="bar_desc">Draws the Strata status bar over every app and opens the Strata control center when you pull it down. It only checks which app is in front and whether the system status bar is showing, so it can hide over fullscreen apps and Strata itself. It never reads what is on screen.</string>
 </resources>

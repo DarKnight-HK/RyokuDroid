@@ -1,6 +1,17 @@
-# Ryoku (Android)
+# Strata
 
-A home screen and lockscreen for Android in the style of the ryoku desktop rice. Flutter draws the UI and Kotlin handles the system parts. It replaces the launcher, the lockscreen, the status bar and the notification shade.
+A home screen and lockscreen for Android built in layers: the wallpaper, the clock and the wallpaper's subject, which can rise in front of the time. Flutter draws the UI and Kotlin handles the system parts. It replaces the launcher, the lockscreen, the status bar and the notification shade.
+
+## Themes
+
+One tap in Settings → Theme changes the whole look. Your wallpaper, widgets and their positions stay as they are, and everything a theme sets stays editable afterwards.
+
+| Theme | Look |
+|---|---|
+| **Strata** (default) | System sans, real app icons, glass clocks, nothing decorative |
+| **Ryoku** | The ryoku desktop rice: monospace type, kanji marks, tinted icons, the seal and the unlock hint |
+| **Mono** | Black and white: grey palette, monochrome icons, thin clocks |
+| **Pop** | Chunky bubble digits in the wallpaper's accent, labelled dock |
 
 ## Screenshots
 
@@ -83,7 +94,7 @@ The app list and carrier names are blurred.
 - **Fingerprint.** A fingerprint unlock dismisses the lockscreen at once, with no swipe.
 
 ### Everywhere
-- **Ryoku status bar in every app** (accessibility service). It shows:
+- **Strata status bar in every app** (accessibility service). It shows:
   - time and weekday
   - signal for each SIM, with the network type (4G/5G/H+/E)
   - VoLTE and VoWiFi
@@ -108,10 +119,10 @@ flutter build apk --release --split-per-abi --target-platform android-arm64
 adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 ```
 
-Then set Ryoku as the home app (Settings → Apps → Default apps → Home app).
+Then set Strata as the home app (Settings → Apps → Default apps → Home app).
 The lockscreen needs "Display over other apps" permission. The settings page asks for it.
 
-The status bar and control center in other apps need the accessibility service: Settings → Accessibility → Ryoku bar. For the signal type and the night light tile, grant two permissions over adb:
+The status bar and control center in other apps need the accessibility service: Settings → Accessibility → Strata bar. For the signal type and the night light tile, grant two permissions over adb:
 
 ```
 adb shell pm grant dev.hex.ryoku_mobile android.permission.READ_PHONE_STATE

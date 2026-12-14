@@ -81,6 +81,10 @@ class Eyebrow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
+    // the rule and the seal are the Ryoku look's; the others keep the words
+    if (!R.look.kanji) {
+      return Text(label.toUpperCase(), style: R.eyebrow(p.fg.withValues(alpha: 0.8), s * 1.1));
+    }
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -285,7 +289,7 @@ class BigClock extends StatelessWidget {
           ClockTint.gold => (p.gold, p.gold),
         };
         TextStyle big(Color c, double sz) => R
-            .mono(sz * scale, color: c, w: FontWeight.w700, track: -sz * scale / 22)
+            .digits(sz * scale, color: c, w: FontWeight.w700, track: -sz * scale / 22)
             .copyWith(height: 0.95, shadows: glow);
         switch (style) {
           case ClockStyle.stacked:
@@ -362,14 +366,14 @@ class BigClock extends StatelessWidget {
                 InkText(
                   a,
                   letters: true,
-                  style: R.mono(30 * scale, color: accent, w: FontWeight.w700).copyWith(shadows: glow, height: 1.1),
+                  style: R.digits(30 * scale, color: accent, w: FontWeight.w700).copyWith(shadows: glow, height: 1.1),
                 ),
                 SizedBox(height: 6 * scale),
                 InkText(
                   b,
                   letters: true,
                   style: R
-                      .mono(54 * scale, color: main, w: FontWeight.w700, track: -1)
+                      .digits(54 * scale, color: main, w: FontWeight.w700, track: -1)
                       .copyWith(shadows: glow, height: 1.05),
                 ),
               ],
@@ -401,7 +405,7 @@ class BigClock extends StatelessWidget {
               children: [
                 InkText(
                   '$hh:$mm',
-                  style: R.mono(56 * scale, color: p.fg, w: FontWeight.w400, track: 6 * scale),
+                  style: R.digits(56 * scale, color: p.fg, w: FontWeight.w400, track: 6 * scale),
                 ),
                 SizedBox(height: 12 * scale),
                 Eyebrow(

@@ -28,8 +28,8 @@ class _SettingsPageState extends State<SettingsPage> {
     ('look', Icons.palette_outlined, 'Wallpaper & style', 'Wallpaper, colours, depth, text size'),
     ('clock', Icons.schedule_rounded, 'Clock', 'Style, size and position'),
     ('home', Icons.home_outlined, 'Home screen', 'Dock, icons, double tap to lock'),
-    ('lock', Icons.lock_outline_rounded, 'Lock screen', 'Ryoku lock, widgets, depth'),
-    ('bar', Icons.space_bar_rounded, 'Status bar & control center', 'What the top bar shows, Ryoku bar everywhere'),
+    ('lock', Icons.lock_outline_rounded, 'Lock screen', 'Lock, widgets, depth'),
+    ('bar', Icons.space_bar_rounded, 'Status bar & control center', 'What the top bar shows, Strata bar everywhere'),
     ('vault', Icons.visibility_off_outlined, 'Hidden apps', 'Vault, secret and gestures'),
   ];
   String? status; // shown under the title while depth/colour work runs
@@ -157,6 +157,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     child: Text(status!, style: _sans(14, p.primary)),
                   ),
 
+                if (page == null) _themes(c, p),
                 if (page == null)
                   _card([
                     for (final (id, icon, title, sub) in _pages)
@@ -192,8 +193,8 @@ class _SettingsPageState extends State<SettingsPage> {
                       (v) => put(c.copy(barSolid: v)),
                     ),
                     _action(
-                      'ryoku bar everywhere',
-                      'replace the stock bar + shade in every app · accessibility → Ryoku bar',
+                      'Strata bar everywhere',
+                      'replace the stock bar + shade in every app · accessibility → Strata bar',
                       '帯',
                       Native.barSettings,
                     ),
@@ -206,7 +207,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     _action('crop & position', 'drag and pinch to frame it', '切', () {
                       Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CropPage()));
                     }),
-                    _action('from file', c.bundled ? 'ryoku default' : 'pick any image', '選', _pickWall),
+                    _action('from file', c.bundled ? 'default wallpaper' : 'pick any image', '選', _pickWall),
                     if (!c.bundled)
                       _action(
                         'auto cutout',
@@ -214,11 +215,11 @@ class _SettingsPageState extends State<SettingsPage> {
                         '切',
                         _cut,
                       ),
-                    _action('cutout from file', 'use your own png (ryoku stage)', '層', _pickSubject),
+                    _action('cutout from file', 'use your own PNG', '層', _pickSubject),
                     if (!c.bundled)
                       _action(
                         'reset',
-                        'back to ryoku wall',
+                        'back to the default wallpaper',
                         '戻',
                         () => Store.setWall(c.copy(wall: null, subject: null, subjectRows: const [])),
                       ),
@@ -325,7 +326,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   _section('shell', [
                     _toggle(
                       'double tap to lock',
-                      'on empty home space · needs the Ryoku bar service',
+                      'on empty home space · needs the Strata bar service',
                       c.tapLock,
                       (v) => put(c.copy(tapLock: v)),
                     ),
@@ -383,7 +384,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LockScreen(editing: true)));
                     }),
                     _toggle(
-                      'ryoku lock',
+                      'Strata lock',
                       'shown over the system keyguard; your PIN still applies',
                       c.lock,
                       _toggleLock,
@@ -410,6 +411,94 @@ class _SettingsPageState extends State<SettingsPage> {
   // ---------------------------------------------------------------- controls
 
   TextStyle _sans(double size, Color color, {FontWeight w = FontWeight.w400}) => R.sans(size, color, w: w);
+
+  /// One tap themes: a small preview of each, the current one outlined.
+  Widget _themes(Cfg c, Pal p) {
+    Widget card(UiTheme t) {
+      final look = Look.of(t);
+      final on = c.theme == t;
+      // each preview in that theme's own clock face and colours
+      final (bg, ink, time) = switch (t) {
+        UiTheme.strata => (
+          [p.primary.withValues(alpha: 0.55), p.bg],
+          Colors.white.withValues(alpha: 0.9),
+          const TextStyle(fontFamily: 'Tall', fontSize: 34, fontWeight: FontWeight.w300, height: 1),
+        ),
+        UiTheme.ryoku => (
+          [p.bg, Color.alphaBlend(p.primary.withValues(alpha: 0.18), p.bg)],
+          p.primary,
+          const TextStyle(fontFamily: 'Mono', fontSize: 22, fontWeight: FontWeight.w700, height: 1),
+        ),
+        UiTheme.mono => (
+          [const Color(0xFF2A2A2A), const Color(0xFF0E0E0E)],
+          const Color(0xFFEDEDED),
+          const TextStyle(fontFamily: 'sans-serif', fontSize: 24, fontWeight: FontWeight.w200, height: 1),
+        ),
+        UiTheme.pop => (
+          [p.primary, p.gold],
+          p.bg,
+          const TextStyle(fontFamily: 'Bubble', fontSize: 26, height: 1),
+        ),
+      };
+      return Expanded(
+        child: GestureDetector(
+          onTap: () {
+            if (on) return;
+            HapticFeedback.mediumImpact();
+            put(c.withTheme(t), recolor: true);
+          },
+          child: Column(
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                height: 112,
+                margin: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: bg),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: on ? p.primary : p.fg.withValues(alpha: 0.12), width: on ? 2.5 : 1),
+                ),
+                alignment: Alignment.center,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (look.kanji) Text('力', style: R.jp(12, color: ink)),
+                    if (look.kanji) const SizedBox(height: 6),
+                    Text('9:41', style: time.copyWith(color: ink)),
+                    const SizedBox(height: 8),
+                    Text(
+                      look.mono ? 'Aa 01' : 'Aa',
+                      style: TextStyle(
+                        fontFamily: look.mono ? 'Mono' : 'sans-serif',
+                        fontSize: 11,
+                        color: ink.withValues(alpha: 0.75),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(look.name, style: _sans(14, on ? p.primary : p.fg, w: on ? FontWeight.w600 : FontWeight.w400)),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+            child: Text('Theme', style: _sans(15, p.primary, w: FontWeight.w600)),
+          ),
+          Row(children: [for (final t in UiTheme.values) card(t)]),
+        ],
+      ),
+    );
+  }
 
   /// Rounded group, Android-Settings style: rows separated by thin gaps.
   Widget _card(List<Widget> children) {

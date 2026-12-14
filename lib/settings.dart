@@ -71,7 +71,70 @@ class Cfg {
     this.dateFmt = DateFmt.none,
     this.homeWidgets = const ['clock'],
     this.homeStyle = const {},
+    this.theme = UiTheme.strata,
   });
+
+  /// The interface theme (Settings → Theme). See [withTheme] for what each sets.
+  final UiTheme theme;
+  Look get look => Look.of(theme);
+
+  /// One tap in Settings → Theme: the interface look plus a matching set of
+  /// clocks, icons and colours. The wallpaper, the widgets and where they sit
+  /// are the user's and stay as they are; everything set here stays editable.
+  Cfg withTheme(UiTheme t) {
+    // the decorative pieces go, and the date widget too: these clocks carry the date
+    List<String> clean(List<String> w) => [for (final id in w) if (id != 'seal' && id != 'hint' && id != 'date') id];
+    List<String> withAll(List<String> w, List<String> add) => [...w, for (final id in add) if (!w.contains(id)) id];
+    final c = switch (t) {
+      // clean and current: real icons, glass clocks, nothing decorative
+      UiTheme.strata => copy(
+        iconTint: 0,
+        dockLabels: false,
+        colorMode: ColorMode.wallpaper,
+        clockStyle: ClockStyle.glass,
+        lockClockStyle: ClockStyle.glass,
+        clockTint: ClockTint.auto,
+        dateFmt: DateFmt.short,
+        lockWidgets: clean(lockWidgets),
+      ),
+      // the desktop rice: mono, kanji, tinted icons, the seal and the hint
+      UiTheme.ryoku => copy(
+        iconTint: 1,
+        dockLabels: false,
+        colorMode: ColorMode.wallpaper,
+        clockStyle: ClockStyle.outline,
+        lockClockStyle: ClockStyle.inline,
+        clockTint: ClockTint.auto,
+        dateFmt: DateFmt.none,
+        lockWidgets: withAll(lockWidgets.isEmpty ? ['clock'] : lockWidgets, ['seal', 'date', 'hint']),
+      ),
+      // quiet black and white: grey palette, monochrome icons, thin clocks
+      UiTheme.mono => copy(
+        iconTint: 1,
+        dockLabels: false,
+        colorMode: ColorMode.custom,
+        seed: 0xFF8E8E8E,
+        clockStyle: ClockStyle.minimal,
+        lockClockStyle: ClockStyle.glass,
+        clockTint: ClockTint.light,
+        dateFmt: DateFmt.short,
+        lockWidgets: clean(lockWidgets),
+      ),
+      // playful: chunky bubble digits in the accent, labelled dock
+      UiTheme.pop => copy(
+        iconTint: 0,
+        dockLabels: true,
+        colorMode: ColorMode.wallpaper,
+        clockStyle: ClockStyle.bubble,
+        lockClockStyle: ClockStyle.bubble,
+        clockTint: ClockTint.accent,
+        dateFmt: DateFmt.short,
+        lockWidgets: clean(lockWidgets),
+      ),
+    };
+    final weight = t == UiTheme.mono ? 220 : 300;
+    return c.copy(theme: t).withStyle('clock', 'wght', weight).withStyle('clock', 'wght', weight, home: true);
+  }
 
   final String? wall; // null = bundled wallpaper
   final String? subject; // depth cutout PNG; null = bundled (only with bundled wall)
@@ -310,9 +373,11 @@ class Cfg {
     DateFmt? dateFmt,
     List<String>? homeWidgets,
     Map<String, dynamic>? homeStyle,
+    UiTheme? theme,
   }) => Cfg(
     homeWidgets: homeWidgets ?? this.homeWidgets,
     homeStyle: homeStyle ?? this.homeStyle,
+    theme: theme ?? this.theme,
     hour24: hour24 ?? this.hour24,
     dateFmt: dateFmt ?? this.dateFmt,
     wallX: wallX ?? this.wallX,
@@ -392,6 +457,7 @@ class Cfg {
     'dateFmt': dateFmt.name,
     'homeWidgets': homeWidgets,
     'homeStyle': homeStyle,
+    'theme': theme.name,
   };
 
   factory Cfg.fromJson(Map<String, dynamic> m) {
@@ -437,6 +503,7 @@ class Cfg {
       dateFmt: DateFmt.values.asNameMap()[m['dateFmt']] ?? d.dateFmt,
       homeWidgets: (m['homeWidgets'] as List?)?.cast<String>() ?? d.homeWidgets,
       homeStyle: (m['homeStyle'] as Map?)?.cast<String, dynamic>() ?? d.homeStyle,
+      theme: UiTheme.values.asNameMap()[m['theme']] ?? d.theme,
     );
   }
 }
@@ -462,6 +529,15 @@ double clockHeight(ClockStyle s, double scale, {DateFmt date = DateFmt.none}) =>
 class Store {
   static final cfg = ValueNotifier<Cfg>(const Cfg());
   static SharedPreferences? _p;
+
+  /// A one-time tip: true the first [times] times it is asked for, then never.
+  static Future<bool> tip(String key, {int times = 3}) async {
+    _p ??= await SharedPreferences.getInstance();
+    final n = _p!.getInt('tip.$key') ?? 0;
+    if (n >= times) return false;
+    await _p!.setInt('tip.$key', n + 1);
+    return true;
+  }
 
   static Future<void> load() async {
     _p ??= await SharedPreferences.getInstance();

@@ -26,6 +26,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
   final net = ValueNotifier<(String, int)>(('none', 0));
   bool live = false; // nothing decoded until the lock is actually raised
   late final AnimationController drag = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  bool _tip = false; // the editor's how-to line, shown the first few times
 
   @override
   void initState() {
@@ -33,6 +34,10 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     if (widget.editing) {
       live = true;
       _snapshot = Store.cfg.value;
+      // how to use the editor: told the first few times, then out of the way
+      Store.tip('lockEditor').then((v) {
+        if (mounted && v) setState(() => _tip = true);
+      });
       Live.refresh();
       return;
     }
@@ -444,7 +449,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                                 Text('↑', style: R.mono(16, color: q.primary).copyWith(shadows: glow)),
                                 const SizedBox(height: 6),
                                 Text(
-                                  'SWIPE · 解錠',
+                                  R.k('SWIPE · 解錠', 'SWIPE UP'),
                                   style: R.eyebrow(q.fg.withValues(alpha: 0.85))
                                       .copyWith(fontFamilyFallback: const ['Jp'], shadows: glow),
                                 ),
@@ -595,14 +600,16 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
   Widget _bottomBar(Cfg c, Pal p) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
-      IgnorePointer(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-          decoration: BoxDecoration(color: p.bg.withValues(alpha: 0.55), borderRadius: BorderRadius.circular(99)),
-          child: Text('Tap to style · drag to move · pinch to resize', style: R.sans(12, p.fg.withValues(alpha: 0.85))),
+      if (_tip) ...[
+        IgnorePointer(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(color: p.bg.withValues(alpha: 0.55), borderRadius: BorderRadius.circular(99)),
+            child: Text('Tap to style · drag to move · pinch to resize', style: R.sans(12, p.fg.withValues(alpha: 0.85))),
+          ),
         ),
-      ),
-      const SizedBox(height: 14),
+        const SizedBox(height: 14),
+      ],
       Row(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         crossAxisAlignment: CrossAxisAlignment.end,

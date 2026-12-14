@@ -190,7 +190,7 @@ class ControlCenterState extends State<ControlCenter> {
                     const Spacer(),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 4),
-                      child: Text('制御', style: R.jp(18, color: p.primary)),
+                      child: R.look.kanji ? Text('制御', style: R.jp(18, color: p.primary)) : const SizedBox.shrink(),
                     ),
                   ],
                 ),
@@ -353,7 +353,7 @@ class ControlCenterState extends State<ControlCenter> {
             children: [
               Text(glyph, style: R.mono(18, color: on ? p.bg : p.fg)),
               const SizedBox(height: 4),
-              Text(label.toUpperCase(), style: R.eyebrow(on ? p.bg : p.muted, 0.8)),
+              Text(R.label(label), maxLines: 1, overflow: TextOverflow.fade, softWrap: false, textAlign: TextAlign.center, style: R.caption(on ? p.bg : p.muted, 0.8)),
             ],
           ),
         ),
@@ -641,7 +641,7 @@ class ControlCenterState extends State<ControlCenter> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('通知', style: R.jp(24, color: p.primary)),
+                Mark('通知', size: 24, color: p.primary),
                 const SizedBox(height: 10),
                 Text(
                   'allow notification access\nto see notifications and media here',

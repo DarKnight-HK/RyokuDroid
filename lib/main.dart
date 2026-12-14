@@ -59,23 +59,49 @@ void lockMain() async {
   runApp(const Shell(child: LockScreen()));
 }
 
-/// MaterialApp + live palette from the store.
-class Shell extends StatelessWidget {
+/// MaterialApp + live palette and theme from the store.
+class Shell extends StatefulWidget {
   const Shell({super.key, required this.child});
   final Widget child;
 
   @override
+  State<Shell> createState() => _ShellState();
+}
+
+class _ShellState extends State<Shell> {
+  UiTheme? _theme;
+
+  /// The look changed: every widget builds once more (const ones too), so
+  /// text and marks pick it up in place, without losing pages or state.
+  void _restyle() {
+    void all(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(all);
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) (context as Element).visitChildren(all);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final child = widget.child;
     return ValueListenableBuilder(
       valueListenable: Store.cfg,
-      builder: (_, c, _) => PalScope(
+      builder: (_, c, _) {
+        R.look = c.look;
+        if (_theme != null && _theme != c.theme) _restyle();
+        _theme = c.theme;
+        return PalScope(
         pal: c.pal,
         child: MaterialApp(
           debugShowCheckedModeBanner: false,
           theme: ThemeData(
             brightness: Brightness.dark,
             scaffoldBackgroundColor: c.pal.bg,
-            fontFamily: 'Mono',
+            fontFamily: c.look.mono ? 'Mono' : 'sans-serif',
+            fontFamilyFallback: const ['Mono', 'Jp'],
             colorScheme: ColorScheme.dark(primary: c.pal.primary, surface: c.pal.bg, onSurface: c.pal.fg),
             textSelectionTheme: TextSelectionThemeData(
               cursorColor: c.pal.primary,
@@ -98,7 +124,8 @@ class Shell extends StatelessWidget {
           ),
           home: child,
         ),
-      ),
+      );
+      },
     );
   }
 }
@@ -613,7 +640,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               children: [
                 SizedBox(
                   width: 32,
-                  child: Text(glyph, style: R.jp(16, color: p.primary)),
+                  child: Mark(glyph, size: 16, color: p.primary),
                 ),
                 Text(label, style: R.mono(14, color: p.fg)),
               ],
@@ -1012,9 +1039,9 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
         children: [
           Row(
             children: [
-              Text(_kanjiNum[i], style: R.jp(26, color: p.primary)),
-              const SizedBox(width: 10),
-              Text('WORKSPACE ${i + 1}', style: R.eyebrow(p.muted, 1.1)),
+              R.look.kanji ? Text(_kanjiNum[i], style: R.jp(26, color: p.primary)) : const SizedBox.shrink(),
+              SizedBox(width: R.look.kanji ? 10 : 0),
+              Text(R.look.mono ? 'WORKSPACE ${i + 1}' : 'Page ${i + 1}', style: R.look.mono ? R.eyebrow(p.muted, 1.1) : R.sans(15, p.muted, w: FontWeight.w600)),
               const Spacer(),
               if (list.isEmpty && i == ws.length && ws.length > 1)
                 GestureDetector(
@@ -1234,21 +1261,39 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                     child: AnimatedScale(
                       scale: cand.isEmpty ? 1 : 1.5,
                       duration: const Duration(milliseconds: 120),
-                      child: Container(
-                        width: 20,
-                        height: 18,
-                        margin: const EdgeInsets.symmetric(horizontal: 2),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: p.primary.withValues(alpha: pg.round() == i ? R.selectedFill : 0),
-                          border: Border.all(color: pg.round() == i ? p.primary : p.muted.withValues(alpha: 0.3)),
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                        child: Text(
-                          '${i + 1}',
-                          style: R.mono(10, color: pg.round() == i ? p.fg : p.muted, w: FontWeight.w700),
-                        ),
-                      ),
+                      // Ryoku numbers its pages; the other looks use dots, the
+                      // current one drawn long, in a finger-sized target
+                      child: !R.look.mono
+                          ? SizedBox(
+                              width: 22,
+                              height: 18,
+                              child: Center(
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  width: pg.round() == i ? 16 : 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: pg.round() == i ? p.fg : p.fg.withValues(alpha: 0.4),
+                                    borderRadius: BorderRadius.circular(3),
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Container(
+                              width: 20,
+                              height: 18,
+                              margin: const EdgeInsets.symmetric(horizontal: 2),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: p.primary.withValues(alpha: pg.round() == i ? R.selectedFill : 0),
+                                border: Border.all(color: pg.round() == i ? p.primary : p.muted.withValues(alpha: 0.3)),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                              child: Text(
+                                '${i + 1}',
+                                style: R.mono(10, color: pg.round() == i ? p.fg : p.muted, w: FontWeight.w700),
+                              ),
+                            ),
                     ),
                   ),
                 ),
@@ -1284,7 +1329,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
             children: [
               for (final (k, a) in pins.indexed) _dockIcon(a, k, cfg),
               if (editing && pins.length < 5) AddSlot(size: 48, onTap: () => _addTo(0)),
-              if (pins.isEmpty && !editing) Text('long-press an app → pin to dock', style: R.mono(10, color: p.muted)),
+              if (pins.isEmpty && !editing) Text(R.look.mono ? 'long-press an app → pin to dock' : 'Long-press an app to pin it here', style: R.mono(10, color: p.muted)),
             ],
           ),
           if (editing)
@@ -1309,14 +1354,28 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               behavior: HitTestBehavior.opaque,
               child: Padding(
                 padding: const EdgeInsets.only(top: 10, bottom: 4),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text('起動', style: R.jp(11, color: p.primary)),
-                    const SizedBox(width: 8),
-                    Text('APPS · SWIPE UP', style: R.eyebrow(p.muted, 0.9)),
-                  ],
-                ),
+                // Ryoku spells it out; the other looks show a grab handle, as
+                // every phone does, instead of an instruction that never leaves
+                child: R.look.kanji
+                    ? Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text('起動', style: R.jp(11, color: p.primary)),
+                          const SizedBox(width: 8),
+                          Text('APPS · SWIPE UP', style: R.eyebrow(p.muted, 0.9)),
+                        ],
+                      )
+                    : Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          margin: const EdgeInsets.symmetric(vertical: 3),
+                          decoration: BoxDecoration(
+                            color: p.fg.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
               ),
             ),
         ],

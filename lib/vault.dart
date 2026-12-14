@@ -247,7 +247,7 @@ Future<bool> setupSecret(BuildContext context) async {
                       children: [
                         SizedBox(
                           width: 32,
-                          child: Text(g, style: R.jp(16, color: p.primary)),
+                          child: Mark(g, size: 16, color: p.primary),
                         ),
                         Text(k.name, style: R.mono(14, color: p.fg)),
                       ],
@@ -374,7 +374,7 @@ class _SecretScreenState extends State<_SecretScreen> {
         padding: EdgeInsets.fromLTRB(28, safeTop(context) + 40, 28, MediaQuery.paddingOf(context).bottom + 24),
         child: Column(
           children: [
-            Text('隠', style: R.jp(40, color: p.primary)),
+            Mark('隠', size: 40, color: p.primary),
             const SizedBox(height: 12),
             Text(widget.title.toUpperCase(), style: R.eyebrow(p.fg, 1.3)),
             const SizedBox(height: 8),
@@ -596,7 +596,7 @@ class _VaultPageState extends State<VaultPage> {
         children: [
           Row(
             children: [
-              Text('隠', style: R.jp(28, color: p.primary)),
+              Mark('隠', size: 28, color: p.primary),
               const SizedBox(width: 12),
               Text('VAULT · ${apps.length}', style: R.eyebrow(p.fg, 1.3)),
             ],

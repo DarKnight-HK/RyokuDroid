@@ -365,9 +365,20 @@ class EditTool extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(glyph, style: R.jp(18, color: p.primary)),
+            R.look.kanji || !kanjiIcons.containsKey(glyph)
+                ? Text(glyph, style: R.jp(18, color: p.primary))
+                : Icon(kanjiIcons[glyph], size: 22, color: strong ? p.fg : p.primary),
             const SizedBox(height: 4),
-            FittedBox(fit: BoxFit.scaleDown, child: Text(label.toUpperCase(), maxLines: 1, style: R.eyebrow(strong ? p.fg : p.muted, 0.85))),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                R.look.mono ? label.toUpperCase() : label[0].toUpperCase() + label.substring(1),
+                maxLines: 1,
+                style: R.look.mono
+                    ? R.eyebrow(strong ? p.fg : p.muted, 0.85)
+                    : R.sans(11.5, strong ? p.fg : p.muted, w: FontWeight.w500),
+              ),
+            ),
           ],
         ),
       ),

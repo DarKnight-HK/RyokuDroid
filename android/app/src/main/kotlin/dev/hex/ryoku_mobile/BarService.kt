@@ -55,7 +55,9 @@ class BarService : AccessibilityService() {
                     // can be deferred (first sleep after an update): raise the lock from here too
                     (application as RyokuApp).let { if (it.lockOn) it.showLock() }
                 }
-                Intent.ACTION_SCREEN_ON -> { main.removeCallbacks(tick); tick.run() }
+                Intent.ACTION_SCREEN_ON -> { lockedAt = System.currentTimeMillis(); main.removeCallbacks(tick); tick.run() }
+                // the keyguard is going away: its window stays tall for the fade
+                Intent.ACTION_USER_PRESENT -> lockedAt = System.currentTimeMillis()
                 Intent.ACTION_AIRPLANE_MODE_CHANGED, "android.net.conn.CONNECTIVITY_CHANGE" -> main.postDelayed({ refreshNet() }, 800)
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val b = bar ?: return
@@ -214,6 +216,7 @@ class BarService : AccessibilityService() {
         registerReceiver(events, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_BATTERY_CHANGED)
             @Suppress("DEPRECATION") addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)
             addAction("android.intent.action.SIG_STR")
@@ -223,7 +226,11 @@ class BarService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        if (e.packageName == "com.android.systemui" && shadeOpen()) {
+        // Just woken or unlocked (fingerprint, face, PIN): the keyguard's own
+        // full-height window fades out over ~1 s and looks exactly like a
+        // pulled shade. No finger pulled anything then: leave it alone.
+        val justUnlocked = System.currentTimeMillis() - lockedAt < 1500
+        if (!justUnlocked && e.packageName == "com.android.systemui" && shadeOpen()) {
             // the stock shade got pulled from the very top edge: swap in ours,
             // unless the user asked for the system shade from the control center
             if (System.currentTimeMillis() > allowShadeUntil) {
@@ -288,7 +295,10 @@ class BarService : AccessibilityService() {
     /** Shade expanded = a SystemUI window covering most of the screen. */
     private fun shadeOpen(): Boolean = try {
         // the pattern/PIN bouncer is a tall SystemUI window too: never touch it
-        if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return false
+        if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) {
+            lockedAt = System.currentTimeMillis()
+            return false
+        }
         val full = resources.displayMetrics.heightPixels * 0.6
         windows.any { w ->
             w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
@@ -425,6 +435,8 @@ class BarService : AccessibilityService() {
     companion object {
         @Volatile var instance: BarService? = null
         @Volatile var allowShadeUntil = 0L
+        /** Last time the keyguard was seen up (or the screen woke, or it was just dismissed). */
+        @Volatile var lockedAt = 0L
         var ccOpen = false
             set(v) { field = v; instance?.update() }
     }

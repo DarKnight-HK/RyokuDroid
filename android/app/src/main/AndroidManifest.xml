@@ -9,7 +9,7 @@
     <!-- night light; granted once over adb, the tile falls back to the stock one without it -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
     <application
-        android:label="Ryoku"
+        android:label="Strata"
         android:name=".RyokuApp"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -62,7 +62,7 @@
         <service
             android:name=".BarService"
             android:exported="true"
-            android:label="Ryoku bar"
+            android:label="Strata bar"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService"/>
@@ -72,7 +72,7 @@
         <service
             android:name=".NotifService"
             android:exported="true"
-            android:label="Ryoku control center"
+            android:label="Strata control center"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService"/>
