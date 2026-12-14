@@ -11,7 +11,7 @@ import 'theme.dart';
 
 enum ColorMode { wallpaper, ryoku, custom }
 
-enum ClockStyle { inline, stacked, bubble, outline, analog, words, kanji, minimal }
+enum ClockStyle { inline, stacked, bubble, outline, analog, words, kanji, minimal, glass }
 
 /// Clock colour: auto (two-tone from the palette), or one flat palette colour.
 enum ClockTint { auto, light, accent, gold }
@@ -21,6 +21,9 @@ enum DateFmt { none, short, long, numeric, kanji }
 
 /// Lock screen widgets, drawn top-to-bottom in the user's order.
 const lockWidgetIds = ['seal', 'clock', 'date', 'battery', 'text', 'alarm', 'calendar', 'progress', 'hint'];
+
+/// Home screen widgets (first page), each placed freely.
+const homeWidgetIds = ['clock', 'date', 'battery', 'text', 'alarm', 'calendar', 'progress', 'seal'];
 
 /// Every knob in one immutable object, persisted as one JSON string so the
 /// home engine and the lock engine always read the same thing.
@@ -63,6 +66,8 @@ class Cfg {
     this.wallZoom = 1,
     this.hour24 = true,
     this.dateFmt = DateFmt.none,
+    this.homeWidgets = const ['clock'],
+    this.homeStyle = const {},
   });
 
   final String? wall; // null = bundled wallpaper
@@ -85,16 +90,61 @@ class Cfg {
   /// Per lock widget look: {id: {s: size, card: bool, tint: auto|accent|light|gold}}.
   final Map<String, dynamic> lockStyle;
 
-  double wScale(String id) => ((lockStyle[id] as Map?)?['s'] as num?)?.toDouble() ?? 1;
-  bool wCard(String id) => (lockStyle[id] as Map?)?['card'] as bool? ?? true;
-  String wTint(String id) => (lockStyle[id] as Map?)?['tint'] as String? ?? 'auto';
+  /// Home widgets on the first page, and their looks and spots (same shape as [lockStyle]).
+  final List<String> homeWidgets;
+  final Map<String, dynamic> homeStyle;
 
-  Cfg withStyle(String id, String k, Object v) => copy(
-    lockStyle: {
-      ...lockStyle,
-      id: {...?(lockStyle[id] as Map?)?.cast<String, dynamic>(), k: v},
-    },
+  Map<String, dynamic> styles({bool home = false}) => home ? homeStyle : lockStyle;
+  Map? _st(String id, bool home) => styles(home: home)[id] as Map?;
+
+  double wScale(String id, {bool home = false}) => (_st(id, home)?['s'] as num?)?.toDouble() ?? 1;
+
+  /// Width and height stretch on top of the size, from the frame's edge handles.
+  Offset wStretch(String id, {bool home = false}) => Offset(
+    (_st(id, home)?['sx'] as num?)?.toDouble() ?? 1,
+    (_st(id, home)?['sy'] as num?)?.toDouble() ?? 1,
   );
+
+  Cfg withStretch(String id, Offset s, {bool home = false}) =>
+      withStyle(id, 'sx', s.dx, home: home).withStyle(id, 'sy', s.dy, home: home);
+  bool wCard(String id, {bool home = false}) => _st(id, home)?['card'] as bool? ?? true;
+  String wTint(String id, {bool home = false}) => _st(id, home)?['tint'] as String? ?? 'auto';
+
+  Cfg withStyle(String id, String k, Object v, {bool home = false}) {
+    final m = {
+      ...styles(home: home),
+      id: {...?_st(id, home)?.cast<String, dynamic>(), k: v},
+    };
+    return home ? copy(homeStyle: m) : copy(lockStyle: m);
+  }
+
+  /// Free spot of a widget: centre x and top y as screen fractions. Null = it
+  /// flows in line under the clock (lock only). The clock always has one.
+  Offset? placeOf(String id, {bool home = false}) {
+    final m = _st(id, home);
+    final x = (m?['x'] as num?)?.toDouble();
+    if (id == 'clock') return Offset(x ?? 0.5, home ? clockY : lockClockY);
+    final y = (m?['y'] as num?)?.toDouble();
+    return x == null || y == null ? null : Offset(x, y);
+  }
+
+  Cfg withPlace(String id, Offset at, {bool home = false}) {
+    final c = withStyle(id, 'x', at.dx, home: home);
+    if (id != 'clock') return c.withStyle(id, 'y', at.dy, home: home);
+    return home ? c.copy(clockY: at.dy) : c.copy(lockClockY: at.dy);
+  }
+
+  /// Back in line under the clock (lock), forgetting the free spot.
+  Cfg unplaced(String id, {bool home = false}) {
+    final m = {...?_st(id, home)?.cast<String, dynamic>()}
+      ..remove('x')
+      ..remove('y');
+    final all = {...styles(home: home), id: m};
+    return home ? copy(homeStyle: all) : copy(lockStyle: all);
+  }
+
+  /// Size of the clock as drawn: its own size knob times the widget scale.
+  double clockSize({bool home = false}) => clockScale * wScale('clock', home: home);
   final ClockStyle lockClockStyle;
   final bool lockDepth;
   final bool dockLabels;
@@ -141,20 +191,23 @@ class Cfg {
     double v(double sy) => ((H / 2 + (sy * H - H / 2) / k) - offY) / dh;
     final r0 = (v(y) * rows).floor().clamp(0, rows - 1), r1 = (v(y + h) * rows).ceil().clamp(r0 + 1, rows);
     final c0 = (u(x - w / 2) * cols).floor().clamp(0, cols - 1), c1 = (u(x + w / 2) * cols).ceil().clamp(c0 + 1, cols);
+    // The subject may cover the lower part of the digits, that is the effect:
+    // time stays readable as long as the top of every digit is clear. Only
+    // when the upper part of a digit, or most of the clock, is hidden does
+    // the clock come forward.
+    final rt = r0 + ((r1 - r0) * 0.55).ceil().clamp(1, r1 - r0);
     var sum = 0.0;
     for (var c = c0; c < c1; c++) {
-      var col = 0.0, peak = 0.0;
+      var top = 0.0, all = 0.0;
       for (var r = r0; r < r1; r++) {
         final cell = g[r * cols + c];
-        col += cell;
-        if (cell > peak) peak = cell;
+        all += cell;
+        if (r < rt) top += cell;
       }
-      col /= r1 - r0;
-      // a slice (about one digit) mostly hidden, or a solid block of it
-      if (col > 0.35 || peak > 0.85) return true;
-      sum += col;
+      if (top / (rt - r0) > 0.3) return true;
+      sum += all / (r1 - r0);
     }
-    return sum / (c1 - c0) > 0.25;
+    return sum / (c1 - c0) > 0.5;
   }
 
   /// Grid data predates the 40×10 format.
@@ -199,7 +252,11 @@ class Cfg {
     double? wallZoom,
     bool? hour24,
     DateFmt? dateFmt,
+    List<String>? homeWidgets,
+    Map<String, dynamic>? homeStyle,
   }) => Cfg(
+    homeWidgets: homeWidgets ?? this.homeWidgets,
+    homeStyle: homeStyle ?? this.homeStyle,
     hour24: hour24 ?? this.hour24,
     dateFmt: dateFmt ?? this.dateFmt,
     wallX: wallX ?? this.wallX,
@@ -275,6 +332,8 @@ class Cfg {
     'wallZoom': wallZoom,
     'hour24': hour24,
     'dateFmt': dateFmt.name,
+    'homeWidgets': homeWidgets,
+    'homeStyle': homeStyle,
   };
 
   factory Cfg.fromJson(Map<String, dynamic> m) {
@@ -317,6 +376,8 @@ class Cfg {
       wallZoom: (m['wallZoom'] as num?)?.toDouble() ?? 1,
       hour24: pick('hour24', d.hour24),
       dateFmt: DateFmt.values.asNameMap()[m['dateFmt']] ?? d.dateFmt,
+      homeWidgets: (m['homeWidgets'] as List?)?.cast<String>() ?? d.homeWidgets,
+      homeStyle: (m['homeStyle'] as Map?)?.cast<String, dynamic>() ?? d.homeStyle,
     );
   }
 }
@@ -336,6 +397,7 @@ double clockHeight(ClockStyle s, double scale, {DateFmt date = DateFmt.none}) =>
           ClockStyle.analog => 210.0,
           ClockStyle.words => 200.0,
           ClockStyle.kanji => 230.0,
+          ClockStyle.glass => 160.0,
         });
 
 class Store {

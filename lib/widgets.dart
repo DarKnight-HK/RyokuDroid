@@ -192,9 +192,10 @@ String dateLine(DateTime n) =>
     '${weekdayEn[n.weekday - 1]} · ${n.day.toString().padLeft(2, '0')} ${monthsEn[n.month - 1]}';
 
 class BigClock extends StatelessWidget {
-  const BigClock({super.key, required this.style, this.scale = 1});
+  const BigClock({super.key, required this.style, this.scale = 1, this.date = true});
   final ClockStyle style;
   final double scale;
+  final bool date; // the date line under it (previews leave it off)
 
   @override
   Widget build(BuildContext context) {
@@ -204,22 +205,46 @@ class BigClock extends StatelessWidget {
       valueListenable: Clock.now,
       builder: (_, n, _) {
         final f = Store.cfg.value.dateFmt;
-        final face = _face(p, n);
+        final face = _face(p, n, MediaQuery.textScalerOf(context));
         // shrink-wraps the face, so a small clock only takes its own space
+        final dateText = !date || f == DateFmt.none || style == ClockStyle.minimal ? null : formatDate(n, f);
         return Align(
           widthFactor: 1,
           heightFactor: 1,
           child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: f == DateFmt.none || style == ClockStyle.minimal
+            child: dateText == null
                 ? face
+                // glass reads like the classic lock screen: the date sits above the time
+                : style == ClockStyle.glass
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      InkText(
+                        dateText,
+                        letters: true,
+                        style: TextStyle(
+                          fontFamily: 'Tall',
+                          fontSize: 26 * scale,
+                          height: 1,
+                          letterSpacing: 0.5 * scale,
+                          color: p.fg.withValues(alpha: 0.9),
+                          fontVariations: const [FontVariation('wght', 500)],
+                          shadows: [Shadow(color: p.bg.withValues(alpha: 0.5), blurRadius: 12)],
+                        ),
+                      ),
+                      SizedBox(height: 10 * scale),
+                      face,
+                    ],
+                  )
                 : Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       face,
-                      SizedBox(height: 8 * scale),
-                      Text(
+                      SizedBox(height: 12 * scale),
+                      InkText(
                         formatDate(n, f),
+                        letters: true,
                         style: (f == DateFmt.kanji ? R.jp(18 * scale, color: p.fg) : R.eyebrow(p.fg, 1.3 * scale))
                             .copyWith(shadows: [Shadow(color: p.bg.withValues(alpha: 0.7), blurRadius: 10)]),
                       ),
@@ -231,7 +256,7 @@ class BigClock extends StatelessWidget {
     );
   }
 
-  Widget _face(Pal p, DateTime n) {
+  Widget _face(Pal p, DateTime n, TextScaler ts) {
     {
       {
         // 12h hours carry no leading zero (7:20, not 07:20), like every native clock;
@@ -267,57 +292,60 @@ class BigClock extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                  mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(hh, style: big(main, 132)),
+                    InkText(hh, style: big(main, 132)),
                     Padding(
-                      padding: EdgeInsets.only(top: 14 * scale, left: 6 * scale),
-                      child: Text('$wd\n曜', style: R.jp(30 * scale, color: p.primary).copyWith(height: 1.1)),
+                      padding: EdgeInsets.only(left: 8 * scale),
+                      child: InkText('$wd\n曜', style: R.jp(30 * scale, color: p.primary).copyWith(height: 1.1)),
                     ),
                   ],
                 ),
-                Text(mm, style: big(accent, 132)),
+                SizedBox(height: 14 * scale),
+                InkText(mm, style: big(accent, 132)),
               ],
             );
           case ClockStyle.inline:
             return Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(hh, style: big(main, 92)),
-                Text(':', style: big(accent, 92)),
-                Text(mm, style: big(main, 92)),
+                InkText(hh, style: big(main, 92)),
+                InkText(':', style: big(accent, 92)),
+                InkText(mm, style: big(main, 92)),
               ],
             );
           case ClockStyle.bubble:
             // heavy flat digits that just touch side by side; the minutes row
             // tucks up into the hours and throws a soft shadow onto them
             final fill = Color.lerp(main, accent, 0.25)!;
-            final sz = 170 * scale;
-            return SizedBox(
-              height: sz * 1.56,
-              child: Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.topCenter,
-                children: [
-                  _Bubbles(hh, sz, fill, p.bg),
-                  Positioned(top: sz * 0.7, child: _Bubbles(mm, sz, fill, p.bg)),
-                ],
-              ),
+            final sz = ts.scale(170 * scale);
+            // both rows unpositioned: the stack is as wide as the wider row
+            return Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.topCenter,
+              children: [
+                _Bubbles(hh, sz, fill, p.bg),
+                Padding(padding: EdgeInsets.only(top: sz * 0.7), child: _Bubbles(mm, sz, fill, p.bg)),
+              ],
             );
           case ClockStyle.outline:
             final stroke = Paint()
               ..style = PaintingStyle.stroke
               ..strokeWidth = 2.4 * scale
               ..color = main;
-            return Text(
-              '$hh:$mm',
-              style: TextStyle(
-                fontFamily: 'Bubble',
-                fontSize: 100 * scale,
-                height: 1,
-                letterSpacing: 5 * scale, // outlines must not run into each other or the colon
-                foreground: stroke,
+            return Padding(
+              padding: EdgeInsets.all(1.5 * scale), // half the stroke sits outside the ink
+              child: InkText(
+                '$hh:$mm',
+                style: TextStyle(
+                  fontFamily: 'Bubble',
+                  fontSize: 100 * scale,
+                  height: 1,
+                  letterSpacing: 5 * scale, // outlines must not run into each other or the colon
+                  foreground: stroke,
+                ),
               ),
             );
           case ClockStyle.analog:
@@ -330,14 +358,15 @@ class BigClock extends StatelessWidget {
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
+                InkText(
                   a,
-                  textAlign: TextAlign.center,
+                  letters: true,
                   style: R.mono(30 * scale, color: accent, w: FontWeight.w700).copyWith(shadows: glow, height: 1.1),
                 ),
-                Text(
+                SizedBox(height: 6 * scale),
+                InkText(
                   b,
-                  textAlign: TextAlign.center,
+                  letters: true,
                   style: R
                       .mono(54 * scale, color: main, w: FontWeight.w700, track: -1)
                       .copyWith(shadows: glow, height: 1.05),
@@ -349,29 +378,31 @@ class BigClock extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                InkText(
                   _kanji(n.hour) + '時',
                   style: R.jp(64 * scale, color: main).copyWith(shadows: glow, height: 1.05),
                 ),
                 SizedBox(width: 10 * scale),
                 Padding(
                   padding: EdgeInsets.only(top: 90 * scale),
-                  child: Text(
+                  child: InkText(
                     '${_kanji(n.minute)}分',
                     style: R.jp(40 * scale, color: accent).copyWith(shadows: glow),
                   ),
                 ),
               ],
             );
+          case ClockStyle.glass:
+            return _Glass('$hh:$mm', 200 * scale, main, accent, p.bg, cfg.clockGlow);
           case ClockStyle.minimal:
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
+                InkText(
                   '$hh:$mm',
                   style: R.mono(56 * scale, color: p.fg, w: FontWeight.w400, track: 6 * scale),
                 ),
-                const SizedBox(height: 6),
+                SizedBox(height: 12 * scale),
                 Eyebrow(
                   formatDate(n, Store.cfg.value.dateFmt == DateFmt.none ? DateFmt.short : Store.cfg.value.dateFmt),
                   s: scale,
@@ -381,6 +412,77 @@ class BigClock extends StatelessWidget {
         }
       }
     }
+  }
+}
+
+/// Tall condensed numerals filled like glass: translucent, lit from the top,
+/// a sheen across, a thin bright rim, so the wallpaper shows through them.
+class _Glass extends StatelessWidget {
+  const _Glass(this.text, this.size, this.main, this.accent, this.shade, this.glow);
+  final String text;
+  final double size;
+  final Color main, accent, shade;
+  final bool glow;
+
+  @override
+  Widget build(BuildContext context) {
+    TextStyle st({Color? color, Paint? fg, List<Shadow>? shadows}) => TextStyle(
+      fontFamily: 'Tall',
+      fontSize: size,
+      height: 1,
+      letterSpacing: -size * 0.012,
+      fontVariations: const [FontVariation('wght', 420)],
+      color: fg == null ? color : null,
+      foreground: fg,
+      shadows: shadows,
+    );
+    Widget digits(TextStyle s) => InkText(text, style: s);
+    Widget lit(Shader Function(Rect) shader, BlendMode mode) => ShaderMask(
+      blendMode: mode,
+      shaderCallback: shader,
+      child: digits(st(color: Colors.white)),
+    );
+    final light = Color.lerp(main, Colors.white, 0.55)!;
+    return Stack(
+      children: [
+        // soft shadow under the glass, so it lifts off bright walls
+        if (glow) digits(st(color: Colors.transparent, shadows: [Shadow(color: shade.withValues(alpha: 0.35), blurRadius: size * 0.12)])),
+        // the body: bright at the top, tinted, thinning to see-through
+        lit(
+          (r) => LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              light.withValues(alpha: 0.92),
+              main.withValues(alpha: 0.72),
+              accent.withValues(alpha: 0.5),
+              main.withValues(alpha: 0.62),
+            ],
+            stops: const [0, 0.35, 0.7, 1],
+          ).createShader(r),
+          BlendMode.srcIn,
+        ),
+        // a diagonal sheen, like light across curved glass
+        lit(
+          (r) => LinearGradient(
+            begin: const Alignment(-1, -0.6),
+            end: const Alignment(1, 0.6),
+            colors: [Colors.transparent, Colors.white.withValues(alpha: 0.38), Colors.transparent],
+            stops: const [0.3, 0.46, 0.62],
+          ).createShader(r),
+          BlendMode.srcIn,
+        ),
+        // the rim
+        digits(
+          st(
+            fg: Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = max(1, size * 0.006)
+              ..color = Colors.white.withValues(alpha: 0.5),
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -428,6 +530,9 @@ class _Bubbles extends StatelessWidget {
   final Color fill;
   final Color? shade; // set on the front row: its shadow falls on the row behind
 
+  /// Digit ink height and its offset inside the font's line box, in em.
+  static const ink = 0.729, _lead = 0.024;
+
   @override
   Widget build(BuildContext context) {
     final st = TextStyle(
@@ -445,7 +550,8 @@ class _Bubbles extends StatelessWidget {
               ),
             ],
     );
-    // pack by each glyph's real advance, pulled in slightly so they kiss
+    // pack by each glyph's real advance, pulled in slightly so they kiss;
+    // measured and drawn unscaled so the two always agree
     final kiss = size * 0.09;
     final ws = [
       for (final d in digits.split(''))
@@ -460,17 +566,18 @@ class _Bubbles extends StatelessWidget {
       xs.add(x);
       x += w - kiss;
     }
+    final side = size * 0.02;
     return SizedBox(
-      width: x + kiss,
-      height: size,
+      width: x + kiss - 2 * side,
+      height: size * ink,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           for (var k = 0; k < digits.length; k++)
             Positioned(
-              left: xs[k],
-              top: 0,
-              child: Text(digits[k], style: st),
+              left: xs[k] - side,
+              top: -size * _lead,
+              child: Text(digits[k], style: st, textScaler: TextScaler.noScaling),
             ),
         ],
       ),
@@ -552,17 +659,20 @@ class BatteryMeter extends StatelessWidget {
 /// Status-bar network cluster: VoLTE/VoWiFi tags, each SIM's bars (with the
 /// data SIM's type when off wifi) and wifi.
 class CellMeter extends StatelessWidget {
-  const CellMeter({super.key, required this.sims, required this.ims, required this.wifi});
+  const CellMeter({super.key, required this.sims, required this.ims, required this.wifi, this.air = false});
   final List<Sim> sims;
   final List<String> ims;
   final bool wifi;
+  final bool air; // airplane mode: one glyph instead of dead bars
 
   @override
   Widget build(BuildContext context) {
     final p = Pal.of(context);
+    if (air && !wifi) return Text('󰀝', style: R.mono(12, color: p.fg));
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (air) ...[Text('󰀝', style: R.mono(11, color: p.fg)), const SizedBox(width: 5)],
         for (final t in ims)
           Container(
             margin: const EdgeInsets.only(right: 6),
@@ -576,7 +686,7 @@ class CellMeter extends StatelessWidget {
               style: R.mono(7.5, color: p.muted, w: FontWeight.w700),
             ),
           ),
-        for (final s in sims) ...[
+        for (final s in air ? const <Sim>[] : sims) ...[
           if (s.data && !wifi && s.type.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(right: 3, bottom: 4),
@@ -646,25 +756,37 @@ class Parallax {
   static Offset _target = Offset.zero;
   static StreamSubscription? _sub;
   static Ticker? _ticker;
+  static Duration? _last;
 
   static void start() {
     if (Store.cfg.value.parallax <= 0) return stop();
     _ticker ??= Ticker(_step);
-    _sub ??= accelerometerEventStream(samplingPeriod: SensorInterval.normalInterval).listen((e) {
+    // game rate (50 Hz): at the old 5 Hz a tilt reached the screen in steps, late
+    _sub ??= accelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen((e) {
       final t = Offset((-e.x / 4).clamp(-1.0, 1.0), ((e.y - 6) / 4).clamp(-1.0, 1.0));
-      if ((t - _target).distance > 0.05) {
-        // dead zone: a phone on a desk must not render
+      // small dead zone: sensor noise on a still phone must not render
+      if ((t - _target).distance > 0.02) {
         _target = t;
-        if (!_ticker!.isActive) _ticker!.start();
+        if (!_ticker!.isActive) {
+          _last = null;
+          _ticker!.start();
+        }
       }
     });
   }
 
-  static void _step(Duration _) {
-    final cur = tilt.value;
-    final next = Offset.lerp(cur, _target, 0.10)!;
+  /// Eases towards the target with a fixed time constant, whatever the refresh rate.
+  static void _step(Duration now) {
+    final dt = _last == null ? 1 / 60 : (now - _last!).inMicroseconds / 1e6;
+    _last = now;
+    final k = 1 - exp(-dt / 0.07);
+    final next = Offset.lerp(tilt.value, _target, k)!;
+    if ((next - _target).distance < 0.002) {
+      tilt.value = _target;
+      _ticker!.stop();
+      return;
+    }
     tilt.value = next;
-    if ((next - _target).distance < 0.004) _ticker!.stop();
   }
 
   static void stop() {
@@ -728,13 +850,18 @@ class DepthScene extends StatelessWidget {
       filterQuality: q,
     );
 
+    // Each layer is its own repaint boundary and so is what it carries: a tilt
+    // frame only re-offsets two layers, it never repaints them or the screen
+    // around them (dock, icons, bars), so parallax costs no frame time.
     Widget moving(Widget child, double k) => strength <= 0
         ? child
-        : ValueListenableBuilder(
-            valueListenable: Parallax.tilt,
-            child: child,
-            builder: (_, t, ch) =>
-                Transform.translate(offset: Offset(t.dx * k * strength, t.dy * k * 0.7 * strength), child: ch),
+        : RepaintBoundary(
+            child: ValueListenableBuilder(
+              valueListenable: Parallax.tilt,
+              child: RepaintBoundary(child: child),
+              builder: (_, t, ch) =>
+                  Transform.translate(offset: Offset(t.dx * k * strength, t.dy * k * 0.7 * strength), child: ch),
+            ),
           );
 
     // overscan sized from the worst case: tilt (22px × strength) plus the
@@ -785,6 +912,107 @@ class DepthScene extends StatelessWidget {
   }
 }
 
+// ------------------------------------------------------------------ ink-tight text
+
+/// How far glyphs reach from the baseline, in em, measured from the font
+/// files: [top]/[bottom] for digits above/below the baseline, [ltop]/[lbottom]
+/// for lowercase words, [side] the narrowest side bearing. ([asc]/[desc] are
+/// the fonts' own line metrics, kept for reference: the engine is asked instead.)
+typedef _Ink = ({double asc, double desc, double top, double bottom, double ltop, double lbottom, double side});
+
+const _inks = <String, _Ink>{
+  'Mono': (asc: 1.02, desc: 0.30, top: 0.74, bottom: 0.012, ltop: 0.786, lbottom: 0.18, side: 0.045),
+  'Bubble': (asc: 1.011, desc: 0.353, top: 0.717, bottom: 0.012, ltop: 0.717, lbottom: 0.012, side: 0.02),
+  'Jp': (asc: 1.16, desc: 0.288, top: 0.841, bottom: 0.085, ltop: 0.841, lbottom: 0.085, side: 0.03),
+  'Tall': (asc: 1.193, desc: 0.289, top: 0.817, bottom: 0.009, ltop: 0.817, lbottom: 0.19, side: 0.03),
+};
+
+/// Text whose box is its ink, not the font's line box. A clock's digits use
+/// about 0.75 em of a 1.3 em line: without this its frame, hit area and
+/// spacing carry a quarter of empty space under the digits.
+class InkText extends StatelessWidget {
+  const InkText(this.text, {super.key, required this.style, this.textAlign = TextAlign.center, this.letters = false});
+  final String text;
+  final TextStyle style;
+  final TextAlign textAlign;
+  final bool letters; // lowercase words: ascenders and descenders count
+
+  @override
+  Widget build(BuildContext context) {
+    final m = _inks[style.fontFamily];
+    final t = Text(text, style: style, textAlign: textAlign, softWrap: false);
+    if (m == null) return t;
+    final scaler = MediaQuery.textScalerOf(context);
+    final fs = scaler.scale(style.fontSize ?? 14);
+    // where the engine really puts the baselines (its line box depends on the
+    // font's tables, the height multiplier and the platform: ask, don't guess)
+    // the style Text will really use: the ambient default merged in
+    final eff = DefaultTextStyle.of(context).style.merge(style);
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: eff),
+      textDirection: TextDirection.ltr,
+      textAlign: textAlign,
+      textScaler: scaler,
+    )..layout();
+    final lines = tp.computeLineMetrics();
+    final h = tp.height;
+    tp.dispose();
+    if (lines.isEmpty) return t;
+    final top = lines.first.baseline - (letters ? m.ltop : m.top) * fs;
+    final bottom = h - lines.last.baseline - (letters ? m.lbottom : m.bottom) * fs;
+    final ls = style.letterSpacing ?? 0; // also added after the last glyph
+    return _Trim(top: top, bottom: bottom, left: m.side * fs, right: m.side * fs + ls, child: t);
+  }
+}
+
+class _Trim extends SingleChildRenderObjectWidget {
+  const _Trim({required this.top, required this.bottom, required this.left, required this.right, super.child});
+  final double top, bottom, left, right;
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderTrim(EdgeInsets.fromLTRB(left, top, right, bottom));
+  @override
+  void updateRenderObject(BuildContext context, _RenderTrim r) => r.trim = EdgeInsets.fromLTRB(left, top, right, bottom);
+}
+
+/// Lays the child out at its natural size and reports that size minus [trim];
+/// paints it shifted so the trimmed box lines up with the ink. Negative trim grows the box.
+class _RenderTrim extends RenderProxyBox {
+  _RenderTrim(this._trim);
+  EdgeInsets _trim;
+  set trim(EdgeInsets v) {
+    if (v == _trim) return;
+    _trim = v;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    child!.layout(const BoxConstraints(), parentUsesSize: true);
+    final w = child!.size.width - _trim.horizontal, h = child!.size.height - _trim.vertical;
+    size = constraints.constrain(Size(w < 0 ? 0 : w, h < 0 ? 0 : h));
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline b) {
+    final d = child!.getDistanceToActualBaseline(b);
+    return d == null ? null : d - _trim.top;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      context.paintChild(child!, offset - Offset(_trim.left, _trim.top));
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) => result.addWithPaintOffset(
+    offset: -Offset(_trim.left, _trim.top),
+    position: position,
+    hitTest: (r, p) => child!.hitTest(r, position: p),
+  );
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) => transform.translateByDouble(-_trim.left, -_trim.top, 0, 1);
+}
+
 /// Lays its child out at natural size and scales it, taking up the scaled
 /// space (Transform.scale would overlap neighbours).
 class Scaled extends SingleChildRenderObjectWidget {
@@ -831,6 +1059,51 @@ class _RenderScaled extends RenderProxyBox {
 
   @override
   void applyPaintTransform(RenderBox child, Matrix4 transform) => transform.scaleByDouble(_scale, _scale, 1, 1);
+}
+
+/// Stretches its child to [sx] × [sy] of its natural size and takes up that
+/// space: the frame's edge handles change a widget's width and height.
+class Stretched extends SingleChildRenderObjectWidget {
+  const Stretched({super.key, required this.sx, required this.sy, super.child});
+  final double sx, sy;
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderStretched(sx, sy);
+  @override
+  void updateRenderObject(BuildContext context, _RenderStretched r) => r.set(sx, sy);
+}
+
+class _RenderStretched extends RenderProxyBox {
+  _RenderStretched(this._sx, this._sy);
+  double _sx, _sy;
+  void set(double sx, double sy) {
+    if (sx == _sx && sy == _sy) return;
+    _sx = sx;
+    _sy = sy;
+    markNeedsLayout();
+  }
+
+  Matrix4 get _m => Matrix4.diagonal3Values(_sx, _sy, 1);
+
+  @override
+  void performLayout() {
+    final c = constraints;
+    child!.layout(BoxConstraints(maxWidth: c.maxWidth / _sx, maxHeight: c.maxHeight / _sy), parentUsesSize: true);
+    size = c.constrain(Size(child!.size.width * _sx, child!.size.height * _sy));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      context.pushTransform(needsCompositing, offset, _m, (c, o) => c.paintChild(child!, o));
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) => result.addWithPaintTransform(
+    transform: _m,
+    position: position,
+    hitTest: (r, p) => child!.hitTest(r, position: p),
+  );
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) => transform.scaleByDouble(_sx, _sy, 1, 1);
 }
 
 /// This month, Monday first, today filled.

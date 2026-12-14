@@ -99,8 +99,9 @@ object Natives {
             "net" -> {
                 val cm = a.getSystemService(android.net.ConnectivityManager::class.java)
                 val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                val air = Settings.Global.getInt(a.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
                 val kind = when {
-                    caps == null -> "none"
+                    caps == null -> if (air) "air" else "none"
                     caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
                     caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
                     else -> "other"

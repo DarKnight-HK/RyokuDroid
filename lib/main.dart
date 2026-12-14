@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'canvas.dart';
 import 'cc_overlay.dart';
 import 'control.dart';
 import 'crop.dart';
 import 'edit.dart';
+import 'faces.dart';
 import 'launcher.dart';
 import 'lock.dart';
 import 'native.dart';
@@ -220,6 +222,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     sheet.dispose();
     cc.dispose();
     wobble.dispose();
+    canvas.dispose();
     battery.dispose();
     net.dispose();
     cell.dispose();
@@ -258,6 +261,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   }
 
   Future<void> _battery() async {
+    Live.refresh();
     final b = await Native.battery();
     final n = await Native.net();
     final c = await Native.cell();
@@ -475,6 +479,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
 
   void _exitEdit() {
     if (!editing) return;
+    canvas.sel = null;
     wobble
       ..stop()
       ..value = 0.5;
@@ -654,7 +659,6 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final anyPanel = AnimationMax<double>(sheet, cc);
-    final hud = ReverseAnimation(anyPanel);
     final visible = [
       for (final a in apps)
         if (!hidden.contains(a.pkg)) a,
@@ -712,34 +716,28 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                         child: DepthScene(
                           cfg: cfg,
                           veil: anyPanel,
-                          middleInFront: cfg.clockBuried(
-                            cfg.clockY,
-                            clockHeight(cfg.clockStyle, cfg.clockScale, date: cfg.dateFmt) / size.height,
-                            x: 0.5,
-                            w: (0.75 * cfg.clockScale).clamp(0.3, 0.95),
-                            screen: size,
+                          // editing: in front, where its frame can be seen and touched
+                          middleInFront: editing || _clockBuried(cfg, size),
+                          middle: ListenableBuilder(
+                            listenable: canvas,
+                            builder: (_, _) => Stack(
+                              children: [
+                                if (cfg.homeWidgets.contains('clock')) _placed(cfg, size, 'clock'),
+                              ],
+                            ),
                           ),
-                          middle: Stack(
-                            children: [
-                              Positioned(
-                                top: size.height * cfg.clockY,
-                                left: 0,
-                                right: 0,
-                                child: FadeTransition(
-                                  opacity: hud,
-                                  child: ValueListenableBuilder(
-                                    valueListenable: page,
-                                    builder: (_, pg, child) => Opacity(opacity: (1 - pg).clamp(0.0, 1.0), child: child),
-                                    child: Shifted(
-                                      child: RepaintBoundary(
-                                        child: BigClock(style: cfg.clockStyle, scale: cfg.clockScale),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                        ),
+                      ),
+                    ),
+                    // home widgets, first page only, in front of the wallpaper
+                    Positioned.fill(
+                      child: ListenableBuilder(
+                        listenable: canvas,
+                        builder: (_, _) => Stack(
+                          children: [
+                            for (final id in cfg.homeWidgets)
+                              if (id != 'clock') _placed(cfg, size, id),
+                          ],
                         ),
                       ),
                     ),
@@ -757,19 +755,28 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                         ),
                       ),
                     ),
-                    // the clock lives on the first page only; elsewhere its handle
-                    // would swallow taps meant for the workspace grid
+                    // clock and widgets live on the first page only; elsewhere
+                    // their frames would swallow touches meant for the grid
                     if (editing)
-                      ValueListenableBuilder(
-                        valueListenable: page,
-                        builder: (_, pg, _) => pg.round() != 0
-                            ? const Positioned(left: 0, top: 0, child: SizedBox.shrink())
-                            : ClockMover(
-                                top: size.height * cfg.clockY,
-                                height: clockHeight(cfg.clockStyle, cfg.clockScale, date: cfg.dateFmt),
-                                onDone: (y) => Store.set(cfg.copy(clockY: y)),
-                                onTap: () => clockSheet(context, lock: false),
-                              ),
+                      Positioned.fill(
+                        child: ValueListenableBuilder(
+                          valueListenable: page,
+                          builder: (_, pg, _) => pg.round() != 0
+                              ? const SizedBox.shrink()
+                              : EditLayer(
+                                  ctl: canvas,
+                                  ids: cfg.homeWidgets,
+                                  scaleOf: (id) => cfg.wScale(id, home: true),
+                                  stretchOf: (id) => cfg.wStretch(id, home: true),
+                                  onStretch: (id, st) => Store.set(Store.cfg.value.withStretch(id, st, home: true)),
+                                  top: (safeTop(context) + 30) / size.height,
+                                  bottom: 1 - 330 / size.height,
+                                  onPlace: (id, at) => Store.set(Store.cfg.value.withPlace(id, at, home: true)),
+                                  onScale: (id, s) => Store.set(Store.cfg.value.withStyle(id, 's', s, home: true)),
+                                  onTap: _openWidget,
+                                  onRemove: _removeWidget,
+                                ),
+                        ),
                       ),
                     Positioned(
                       top: 0,
@@ -848,6 +855,100 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
         ),
       ),
     );
+  }
+
+  final canvas = CanvasCtl();
+  Size? _clockBox; // the clock as last drawn
+
+  /// The subject would hide the home clock: draw it in front instead.
+  bool _clockBuried(Cfg cfg, Size size) {
+    if (!cfg.homeWidgets.contains('clock')) return false;
+    final at = cfg.placeOf('clock', home: true)!;
+    final sc = cfg.clockSize(home: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final box = context.findRenderObject() as RenderBox?;
+      final r = box == null ? null : canvas.rectOf('clock', box);
+      final b = _clockBox;
+      if (r != null && (b == null || (b.width - r.width).abs() > 1 || (b.height - r.height).abs() > 1)) {
+        setState(() => _clockBox = r.size);
+      }
+    });
+    return cfg.clockBuried(
+      at.dy,
+      (_clockBox?.height ?? clockHeight(cfg.clockStyle, sc, date: cfg.dateFmt)) / size.height,
+      x: at.dx,
+      w: _clockBox == null ? (0.75 * sc).clamp(0.3, 0.95) : _clockBox!.width / size.width,
+      screen: size,
+    );
+  }
+
+  /// A home widget at its spot: centred on x, fading out as the pages slide.
+  Widget _placed(Cfg cfg, Size size, String id) {
+    final at = canvas.live[id] ?? cfg.placeOf(id, home: true) ?? const Offset(0.5, 0.3);
+    return Positioned(
+      left: at.dx * size.width,
+      top: at.dy * size.height,
+      child: FractionalTranslation(
+        translation: const Offset(-0.5, 0),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: size.width - 24),
+          child: FadeTransition(
+            opacity: ReverseAnimation(AnimationMax<double>(sheet, cc)), // hidden under the drawer and panel
+            child: ValueListenableBuilder(
+              valueListenable: page,
+              builder: (_, pg, child) => Opacity(opacity: (1 - pg).clamp(0.0, 1.0), child: child),
+              child: RepaintBoundary(
+                child: EditFrame(
+                  ctl: canvas,
+                  id: id,
+                  editing: editing,
+                  child: WidgetFace(id: id, cfg: cfg, home: true, scale: canvas.liveScale[id], stretch: canvas.liveStretch[id]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openWidget(String id) {
+    if (id == 'clock') {
+      clockSheet(context, lock: false);
+      return;
+    }
+    widgetSheet(context, id, home: true, onRemove: () => _removeWidget(id));
+  }
+
+  void _removeWidget(String id) {
+    HapticFeedback.lightImpact();
+    final c = Store.cfg.value;
+    Store.set(c.copy(homeWidgets: [...c.homeWidgets]..remove(id)).unplaced(id, home: true));
+  }
+
+  Future<void> _addWidget() async {
+    if (pager.hasClients && (pager.page ?? 0) > 0.5) {
+      await pager.animateToPage(0, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+    }
+    if (!mounted) return;
+    final id = await widgetGallery(context, home: true);
+    if (id == null || !mounted) return;
+    // under the lowest widget, centred; above the dock
+    final box = context.findRenderObject() as RenderBox?;
+    final h = MediaQuery.sizeOf(context).height;
+    final c = Store.cfg.value;
+    var y = 0.25;
+    if (box != null) {
+      for (final o in c.homeWidgets) {
+        final r = canvas.rectOf(o, box);
+        if (r != null && r.bottom / h + 0.025 > y) y = r.bottom / h + 0.025;
+      }
+    }
+    if (y > 0.6) y = 0.4;
+    HapticFeedback.selectionClick();
+    await Store.set(c.copy(homeWidgets: [...c.homeWidgets, id]).withPlace(id, Offset(0.5, y), home: true));
+    canvas.sel = id;
   }
 
   Widget _workspace(int i, Pal p) {
@@ -1020,7 +1121,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                           valueListenable: cell,
                           builder: (_, c, _) => ValueListenableBuilder(
                             valueListenable: net,
-                            builder: (_, n, _) => CellMeter(sims: c.$1, ims: c.$2, wifi: n.$1 == 'wifi'),
+                            builder: (_, n, _) => CellMeter(sims: c.$1, ims: c.$2, wifi: n.$1 == 'wifi', air: n.$1 == 'air'),
                           ),
                         ),
                       if (cfg.barNet)
@@ -1132,11 +1233,12 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-                  EditTool(glyph: '壁', label: 'wallpaper', onTap: () => _push(const WallsPage())),
-                  EditTool(glyph: '切', label: 'crop', onTap: () => _push(const CropPage())),
-                  EditTool(glyph: '錠', label: 'lock', onTap: () => _push(const LockScreen(editing: true))),
-                  EditTool(glyph: '設', label: 'settings', onTap: _openSettings),
-                  EditTool(glyph: '完', label: 'done', strong: true, onTap: _exitEdit),
+                  Expanded(child: EditTool(glyph: '件', label: 'widgets', onTap: _addWidget)),
+                  Expanded(child: EditTool(glyph: '壁', label: 'wallpaper', onTap: () => _push(const WallsPage()))),
+                  Expanded(child: EditTool(glyph: '切', label: 'crop', onTap: () => _push(const CropPage()))),
+                  Expanded(child: EditTool(glyph: '錠', label: 'lock', onTap: () => _push(const LockScreen(editing: true)))),
+                  Expanded(child: EditTool(glyph: '設', label: 'settings', onTap: _openSettings)),
+                  Expanded(child: EditTool(glyph: '完', label: 'done', strong: true, onTap: _exitEdit)),
                 ],
               ),
             )

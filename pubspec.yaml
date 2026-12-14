@@ -75,6 +75,9 @@ flutter:
     - family: Bubble
       fonts:
         - asset: assets/fonts/bubble.ttf
+    - family: Tall # Oswald, SIL OFL 1.1 (assets/fonts/oswald-OFL.txt)
+      fonts:
+        - asset: assets/fonts/oswald.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:
