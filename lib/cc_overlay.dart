@@ -61,11 +61,6 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
     Native.ccDone();
   }
 
-  double _y0 = 0;
-  Duration _t0 = Duration.zero;
-  bool _scrolled = false;
-  bool _pushing = false;
-  bool _hitEnd = false; // this gesture reached the list's end
   bool _closing = false;
 
   void _drag(double dy) => a.value = (a.value + dy / _h).clamp(0.0, 1.0);
@@ -80,7 +75,8 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
     }
   }
 
-  void _settle(double v) => (v < -300 || (v <= 300 && a.value < 0.6)) ? _close() : springTo(a, 1, velocity: v / _h);
+  // let go after pushing it up: a sixth of the way, or any upward flick, puts it away
+  void _settle(double v) => (v < -250 || (v <= 300 && a.value < 0.85)) ? _close() : springTo(a, 1, velocity: v / _h);
 
   @override
   void dispose() {
@@ -109,41 +105,16 @@ class _CcOverlayState extends State<CcOverlay> with SingleTickerProviderStateMix
           Positioned.fill(
             child: SlideTransition(
               position: Tween(begin: const Offset(0, -1), end: Offset.zero).animate(a),
-              // a quick upward swipe anywhere closes it, unless that swipe was
-              // scrolling a list; pushing a list past its end closes it too
-              child: NotificationListener<ScrollNotification>(
-                onNotification: (n) {
-                  if (n.metrics.axis != Axis.vertical) return false;
-                  if (n is ScrollUpdateNotification && n.dragDetails != null) _scrolled = true;
-                  // list already at its end: the finger takes the whole panel up with it
-                  if (n is OverscrollNotification && n.dragDetails != null && n.overscroll > 0) {
-                    _pushing = _hitEnd = true;
-                    _drag(-n.overscroll);
-                  }
-                  if (n is ScrollEndNotification && _pushing) {
-                    _pushing = false;
-                    _settle(n.dragDetails?.primaryVelocity ?? 0);
-                  }
-                  return false;
+              // swiping up anywhere on it is the panel's own (see ControlCenter)
+              child: Listener(
+                onPointerUp: (e) {
+                  // never leave it resting half-way: whatever handled this
+                  // gesture has had its frame to start a spring by then
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && !a.isAnimating && a.value > 0 && a.value < 1) _settle(0);
+                  });
                 },
-                child: Listener(
-                  onPointerDown: (e) {
-                    _y0 = e.position.dy;
-                    _t0 = e.timeStamp;
-                    _scrolled = _hitEnd = false;
-                  },
-                  onPointerUp: (e) {
-                    final dy = e.position.dy - _y0;
-                    final fast = (e.timeStamp - _t0).inMilliseconds < 450;
-                    if ((!_scrolled || _hitEnd) && dy < -90 && fast) _close();
-                    // never leave it resting half-way: whatever handled this
-                    // gesture has had its frame to start a spring by then
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted && !a.isAnimating && a.value > 0 && a.value < 1) _settle(0);
-                    });
-                  },
-                  child: ControlCenter(key: key, onDrag: _drag, onDragEnd: _settle, onClose: _close),
-                ),
+                child: ControlCenter(key: key, onDrag: _drag, onDragEnd: _settle, onClose: _close),
               ),
             ),
           ),

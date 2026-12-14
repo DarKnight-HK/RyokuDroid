@@ -169,6 +169,22 @@ open class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         Natives.edgeToEdge(window) // other apps may have changed the bars
+        front = this
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (front === this) front = null
+    }
+
+    /** The stock shade was pulled over home: home draws its own panel, open that. */
+    fun pullCc() {
+        if (::channel.isInitialized) channel.invokeMethod("ccPull", null)
+    }
+
+    companion object {
+        /** Home while it is in front (resumed), else null. */
+        var front: MainActivity? = null
     }
 
     // Home pressed while already home: close the launcher sheet.

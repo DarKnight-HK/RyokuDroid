@@ -1,6 +1,7 @@
 import 'settings.dart';
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -90,8 +91,78 @@ class ControlCenterState extends State<ControlCenter> {
     super.dispose();
   }
 
+  // ------------------------------------------------- swipe up anywhere
+
+  // An upward swipe from anywhere on the panel takes the panel with it, like a
+  // sheet. A list that can still scroll takes the swipe first; once it is at
+  // its end the same swipe carries on as the panel's. Sideways gestures
+  // (brightness, swiping a notification away) and tile editing are left alone.
+  int? _ptr;
+  Offset _p0 = Offset.zero;
+  bool _follow = false; // the panel moves with the finger
+  bool _listMoving = false; // a list is scrolling this gesture
+  VelocityTracker? _vt;
+
+  void _down(PointerDownEvent e) {
+    if (_ptr != null) return; // second finger: ignore
+    _ptr = e.pointer;
+    _p0 = e.position;
+    _follow = _listMoving = false;
+    _vt = VelocityTracker.withKind(e.kind)..addPosition(e.timeStamp, e.position);
+  }
+
+  void _move(PointerMoveEvent e) {
+    if (e.pointer != _ptr) return;
+    _vt?.addPosition(e.timeStamp, e.position);
+    if (_follow) {
+      widget.onDrag(e.delta.dy);
+      return;
+    }
+    if (_listMoving || editTiles) return;
+    final d = e.position - _p0;
+    // upward, mostly vertical, past the touch slop: the panel's from here on
+    if (d.dy < -kTouchSlop && d.dy.abs() > d.dx.abs() * 1.5) _follow = true;
+  }
+
+  void _up(PointerEvent e) {
+    if (e.pointer != _ptr) return;
+    _ptr = null;
+    if (_follow) {
+      _follow = false;
+      widget.onDragEnd(e is PointerUpEvent ? (_vt?.getVelocity().pixelsPerSecond.dy ?? 0) : 0);
+    }
+  }
+
+  bool _scroll(ScrollNotification n) {
+    if (n.metrics.axis != Axis.vertical || _ptr == null) return false;
+    // the list really moved under the finger: it owns this swipe
+    if (n is ScrollUpdateNotification && n.dragDetails != null && (n.scrollDelta ?? 0) != 0) {
+      _follow = false;
+      _listMoving = true;
+    }
+    // pushed past its end: hand the swipe on to the panel
+    if (n is OverscrollNotification && n.dragDetails != null && n.overscroll > 0 && !editTiles) {
+      _listMoving = false;
+      if (!_follow) {
+        _follow = true;
+        widget.onDrag(-n.overscroll);
+      }
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
+    return Listener(
+      onPointerDown: _down,
+      onPointerMove: _move,
+      onPointerUp: _up,
+      onPointerCancel: _up,
+      child: NotificationListener<ScrollNotification>(onNotification: _scroll, child: _panel(context)),
+    );
+  }
+
+  Widget _panel(BuildContext context) {
     final p = Pal.of(context);
     final pad = MediaQuery.paddingOf(context);
 
@@ -100,11 +171,9 @@ class ControlCenterState extends State<ControlCenter> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // header: time + date, drag here to close
+          // header: time + date (swiping up anywhere closes the panel)
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onVerticalDragUpdate: (d) => widget.onDrag(d.delta.dy),
-            onVerticalDragEnd: (d) => widget.onDragEnd(d.primaryVelocity ?? 0),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
               child: ValueListenableBuilder(
@@ -138,8 +207,6 @@ class ControlCenterState extends State<ControlCenter> {
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: widget.onClose,
-            onVerticalDragUpdate: (d) => widget.onDrag(d.delta.dy),
-            onVerticalDragEnd: (d) => widget.onDragEnd(d.primaryVelocity ?? 0),
             child: Padding(
               padding: const EdgeInsets.only(top: 12, bottom: 4),
               child: Center(child: Container(width: 44, height: 3, color: p.muted.withValues(alpha: 0.6))),

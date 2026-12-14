@@ -199,6 +199,17 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     Store.migrateDepth();
     Store.migrateLum();
     Native.on('home', _homePressed);
+    // the drawer or the control center fully open hides the whole scene
+    void covered() => Parallax.hold(#panels, sheet.value >= 1 || cc.value >= 1);
+    sheet.addListener(covered);
+    cc.addListener(covered);
+    // the stock shade got pulled over home and was put away: show ours instead
+    // (unless it is already open or following the finger)
+    Native.on('ccPull', () {
+      if (!mounted || cc.isAnimating || cc.value > 0 || _dragDir != 0 || editing) return;
+      HapticFeedback.lightImpact();
+      springTo(cc, 1);
+    });
     Native.onHide = (pkgs) async {
       final h = await Store.hidden();
       await Store.setHidden({...h, ...pkgs}.toList());
@@ -452,6 +463,17 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     }
   }
 
+  /// Let go after pushing the open panel up: a fifth of the way, or any
+  /// upward flick, puts it away (a sheet, not a door that needs a shove).
+  void _ccPushed(double velocity) {
+    final v = velocity / (MediaQuery.sizeOf(context).height * 0.6);
+    if (velocity < -250 || (velocity <= 300 && cc.value < 0.8)) {
+      closeCc(velocity: v);
+    } else {
+      springTo(cc, 1, velocity: v);
+    }
+  }
+
   /// A vault gesture matched: ask for the secret, then show hidden apps.
   Future<void> _openVault() async {
     if (_vaultOpen) return;
@@ -541,23 +563,33 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
     );
   }
 
-  void _push(Widget page) => Navigator.of(context)
-      .push(
-        PageRouteBuilder(
-          pageBuilder: (_, a, _) => FadeTransition(opacity: a, child: page),
-        ),
-      )
-      .then((_) => _refresh());
+  void _push(Widget page) {
+    final route = PageRouteBuilder(pageBuilder: (_, a, _) => FadeTransition(opacity: a, child: page));
+    _covered(route);
+    Navigator.of(context).push(route).then((_) => _refresh());
+  }
+
+  /// A full page over home: the scene under it stops its parallax (sensor and
+  /// frames) once the page is fully in, and starts again as it leaves.
+  void _covered(ModalRoute route) {
+    void sync() => Parallax.hold(route, route.animation?.status == AnimationStatus.completed);
+    route.animation?.addListener(sync);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      route.animation?.addStatusListener((_) => sync());
+      sync();
+    });
+    route.popped.then((_) => Parallax.hold(route, false));
+  }
 
   void _openSettings() {
     HapticFeedback.heavyImpact();
+    final route = PageRouteBuilder(
+      transitionDuration: const Duration(milliseconds: 220),
+      pageBuilder: (_, a, _) => FadeTransition(opacity: a, child: const SettingsPage()),
+    );
+    _covered(route);
     Navigator.of(context)
-        .push(
-          PageRouteBuilder(
-            transitionDuration: const Duration(milliseconds: 220),
-            pageBuilder: (_, a, _) => FadeTransition(opacity: a, child: const SettingsPage()),
-          ),
-        )
+        .push(route)
         .then((_) => _refresh()); // hidden list may have changed
   }
 
@@ -841,7 +873,7 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
                             child: ControlCenter(
                               key: ccKey,
                               onDrag: (dy) => _ccDrag(dy),
-                              onDragEnd: _ccSettle,
+                              onDragEnd: _ccPushed,
                               onClose: closeCc,
                             ),
                           ),

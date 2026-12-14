@@ -521,14 +521,23 @@ class _GlassTimeState extends State<GlassTime> {
     final rim = max(1.0, fs * 0.0075);
     final dot = fs * (0.045 + w.look.weight / 700 * 0.05);
 
-    // one glyph, as glass or solid
+    // One glyph, as glass or solid. Only the wallpaper lens needs a mask (it
+    // follows the tilt); frost, fill and rim are gradients painted straight
+    // into the glyph. A mask is an offscreen pass every frame, and Impeller
+    // replays them all on each parallax step: 4 per digit cost 20 passes,
+    // now it is 1 per digit. The gradients run top to bottom, so they line
+    // up on every digit whatever its place in the row.
+    Paint grad(List<Color> colors, {List<double>? stops, bool stroke = false}) => Paint()
+      ..style = stroke ? PaintingStyle.stroke : PaintingStyle.fill
+      ..strokeWidth = rim
+      ..shader = ui.Gradient.linear(Offset.zero, Offset(0, h), colors, stops);
     Widget glyph(String ch) {
-      Widget shape({Color? fill, Paint? stroke, List<Shadow>? shadows}) => ch == ':'
+      Widget shape({Color? fill, Paint? paint, List<Shadow>? shadows}) => ch == ':'
           ? CustomPaint(
               size: Size(dot * 2.4, h),
-              painter: _Dots(dot, fill, stroke, shadows),
+              painter: _Dots(dot, fill, paint, shadows),
             )
-          : InkText(ch, style: style.copyWith(color: stroke == null ? fill : null, foreground: stroke, shadows: shadows));
+          : InkText(ch, style: style.copyWith(color: paint == null ? fill : null, foreground: paint, shadows: shadows));
       Widget masked(Shader Function(Rect) shader, Widget child) =>
           ShaderMask(blendMode: BlendMode.srcIn, shaderCallback: shader, child: child);
       final white = shape(fill: Colors.white);
@@ -547,10 +556,7 @@ class _GlassTimeState extends State<GlassTime> {
               valueListenable: WallSample.image,
               builder: (context, img, _) => img == null
                   // wallpaper not decoded yet: a plain tint for that first frame
-                  ? masked(
-                      (r) => LinearGradient(colors: [w.main.withValues(alpha: 0.35), w.main.withValues(alpha: 0.2)]).createShader(r),
-                      white,
-                    )
+                  ? shape(paint: grad([w.main.withValues(alpha: 0.35), w.main.withValues(alpha: 0.2)]))
                   : Builder(
                       builder: (ctx) => masked(
                         (r) =>
@@ -561,46 +567,24 @@ class _GlassTimeState extends State<GlassTime> {
                     ),
             ),
             // frost: a milky haze, thicker at the top where light enters
-            masked(
-              (r) => LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color.lerp(Colors.white, w.main, 0.25)!.withValues(alpha: 0.12 + 0.55 * frost),
-                  Color.lerp(Colors.white, w.main, 0.45)!.withValues(alpha: 0.06 + 0.35 * frost),
-                ],
-              ).createShader(r),
-              white,
+            shape(
+              paint: grad([
+                Color.lerp(Colors.white, w.main, 0.25)!.withValues(alpha: 0.12 + 0.55 * frost),
+                Color.lerp(Colors.white, w.main, 0.45)!.withValues(alpha: 0.06 + 0.35 * frost),
+              ]),
             ),
           ] else
-            masked(
-              (r) => LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color.lerp(w.main, Colors.white, 0.72)!,
-                  Color.lerp(w.main, Colors.white, 0.5)!,
-                ],
-              ).createShader(r),
-              white,
-            ),
-          // the rim: lit from the top left, a glint low on the right
-          masked(
-            (r) => LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
+            shape(paint: grad([Color.lerp(w.main, Colors.white, 0.72)!, Color.lerp(w.main, Colors.white, 0.5)!])),
+          // the rim: lit from above, a glint low down
+          shape(
+            paint: grad(
+              [
                 Colors.white.withValues(alpha: look.glass ? 0.95 : 0.6),
                 Colors.white.withValues(alpha: look.glass ? 0.28 : 0.1),
                 Colors.white.withValues(alpha: look.glass ? 0.7 : 0.35),
               ],
               stops: const [0, 0.55, 1],
-            ).createShader(r),
-            shape(
-              stroke: Paint()
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = rim
-                ..color = Colors.white,
+              stroke: true,
             ),
           ),
         ],
@@ -756,7 +740,7 @@ class _Dots extends CustomPainter {
   _Dots(this.d, this.fill, this.stroke, this.shadows);
   final double d;
   final Color? fill;
-  final Paint? stroke;
+  final Paint? stroke; // any paint: a gradient fill or the rim's stroke
   final List<Shadow>? shadows;
 
   @override
@@ -1045,52 +1029,68 @@ class NetMeter extends StatelessWidget {
 /// strength is 0 or the screen is not visible.
 class Parallax {
   static final tilt = ValueNotifier(Offset.zero);
-  static Offset _target = Offset.zero;
   static StreamSubscription? _sub;
-  static Ticker? _ticker;
-  static Duration? _last;
+  static bool _on = false; // the screen that shows the scene wants it
+  static final _holds = <Object>{}; // things covering the scene right now
+  static Offset _smooth = Offset.zero;
 
   static void start() {
-    if (Store.cfg.value.parallax <= 0) return stop();
-    _ticker ??= Ticker(_step);
-    // game rate (50 Hz): at the old 5 Hz a tilt reached the screen in steps, late
-    _sub ??= accelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen((e) {
-      final t = Offset((-e.x / 4).clamp(-1.0, 1.0), ((e.y - 6) / 4).clamp(-1.0, 1.0));
-      // small dead zone: sensor noise on a still phone must not render
-      if ((t - _target).distance > 0.02) {
-        _target = t;
-        if (!_ticker!.isActive) {
-          _last = null;
-          _ticker!.start();
-        }
-      }
-    });
-  }
-
-  /// Eases towards the target with a fixed time constant, whatever the refresh rate.
-  static void _step(Duration now) {
-    final dt = _last == null ? 1 / 60 : (now - _last!).inMicroseconds / 1e6;
-    _last = now;
-    final k = 1 - exp(-dt / 0.07);
-    final next = Offset.lerp(tilt.value, _target, k)!;
-    if ((next - _target).distance < 0.002) {
-      tilt.value = _target;
-      _ticker!.stop();
-      return;
-    }
-    tilt.value = next;
+    _on = true;
+    _apply();
   }
 
   static void stop() {
-    _sub?.cancel();
-    _sub = null;
-    _ticker?.stop();
+    _on = false;
+    _apply();
+  }
+
+  /// A page, sheet or panel covering the whole scene: no sensor, no frames
+  /// until it is gone ([who] identifies the cover).
+  static void hold(Object who, bool covered) {
+    if (covered ? _holds.add(who) : _holds.remove(who)) _apply();
+  }
+
+  static void _apply() {
+    final run = _on && _holds.isEmpty && Store.cfg.value.parallax > 0;
+    if (!run) {
+      _sub?.cancel();
+      _sub = null;
+      return;
+    }
+    // game rate (50 Hz): at the old 5 Hz a tilt reached the screen in steps, late
+    _sub ??= accelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(_sample);
+  }
+
+  /// Runs at the sensor's rate, no ticker of its own: the ease advances one
+  /// step per sample (~70 ms time constant at 50 Hz), and a step is only
+  /// published when it moves a layer by a third of a pixel or more. A phone
+  /// lying still keeps sampling but draws nothing; one in the hand draws at
+  /// most 50 frames a second, never the display's full rate.
+  static void _sample(AccelerometerEvent e) {
+    final raw = Offset((-e.x / 4).clamp(-1.0, 1.0), ((e.y - 6) / 4).clamp(-1.0, 1.0));
+    _smooth = Offset.lerp(_smooth, raw, 0.45)!; // takes the sensor's shimmer out
+    final next = Offset.lerp(tilt.value, _smooth, 0.25)!;
+    final px = 22 * Store.cfg.value.parallax; // layer travel per unit of tilt
+    if ((next - tilt.value).distance * px < 0.33) return;
+    tilt.value = next;
   }
 }
 
 ImageProvider wallImage(Cfg c, {int? w}) {
   final base = c.wall == null ? const AssetImage('assets/wall/wall.jpg') as ImageProvider : FileImage(File(c.wall!));
   return w == null ? base : ResizeImage(base, width: w, policy: ResizeImagePolicy.fit);
+}
+
+/// The wallpaper decoded at the size it is drawn (cover fit, with overscan),
+/// not at the file's: a 4K file would otherwise hold 33 MB of texture. Which
+/// side limits a cover fit depends on the picture's shape, known from the
+/// brightness grid; until then decode by width, the usual case for a phone.
+ImageProvider _coverDecode(Cfg c, ImageProvider base, MediaQueryData mq, double over) {
+  final aspect = c.wallLum.length == 401 ? c.wallLum[400] : 0.0;
+  final w = mq.size.width * mq.devicePixelRatio * over, h = mq.size.height * mq.devicePixelRatio * over;
+  return aspect > w / h
+      ? ResizeImage(base, height: h.round(), policy: ResizeImagePolicy.fit)
+      : ResizeImage(base, width: w.round(), policy: ResizeImagePolicy.fit);
 }
 
 ImageProvider? subjectImage(Cfg c, {int? w}) {
@@ -1119,6 +1119,7 @@ class DepthScene extends StatelessWidget {
   });
   final Cfg cfg;
   final Widget? middle;
+
   final Animation<double>? veil;
   final bool depth;
   final bool middleInFront; // subject would bury the clock: draw it on top instead
@@ -1172,7 +1173,7 @@ class DepthScene extends StatelessWidget {
         moving(
           Stack(
             fit: StackFit.expand,
-            children: [layer(img(wallImage(cfg), q: FilterQuality.medium))],
+            children: [layer(img(_coverDecode(cfg, wallImage(cfg), mq, over * cfg.wallZoom), q: FilterQuality.medium))],
           ),
           22,
         ),

@@ -234,7 +234,12 @@ class BarService : AccessibilityService() {
                 // it to the shade so a back can collapse it, then take it back
                 cc.focus(this, false)
                 collapseShade(0) // first, while the shade still has focus
-                if (cc.showing) takeFocus(0) else openCc()
+                val home = MainActivity.front
+                if (home != null && !cc.showing && !LockOverlay.showing) {
+                    // Ryoku's home draws its own panel (it may already be
+                    // following the finger): a second one on top would make two
+                    home.pullCc()
+                } else if (cc.showing) takeFocus(0) else openCc()
             }
             return
         }
@@ -265,9 +270,10 @@ class BarService : AccessibilityService() {
         // some ROMs ignore DISMISS_NOTIFICATION_SHADE; back always collapses the
         // shade while it holds focus (ours gives it up meanwhile), and is only sent
         // while the shade is really open, so it can't reach the app behind
-        if (n == 0) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-        else if (shadeFocused()) performGlobalAction(GLOBAL_ACTION_BACK)
-        if (n < 8) main.postDelayed({ if (shadeOpen()) collapseShade(n + 1) }, 120L)
+        // ask again on every try: a dismiss sent mid-animation is dropped by some ROMs
+        if (n == 0 || !shadeFocused()) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        else performGlobalAction(GLOBAL_ACTION_BACK)
+        if (n < 20) main.postDelayed({ if (shadeOpen()) collapseShade(n + 1) }, 120L)
     }
 
     /** The shade itself holds input focus, so a back press goes to it and nowhere else. */
