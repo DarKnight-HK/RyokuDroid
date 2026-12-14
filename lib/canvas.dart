@@ -1,9 +1,11 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import 'native.dart';
 import 'theme.dart';
 
 /// 置 — free placement for the clock and widgets, on home and lock alike.
@@ -117,10 +119,12 @@ class _FramePainter extends CustomPainter {
       c.drawLine(o + const Offset(-4, -4), o + const Offset(4, 4), x);
       c.drawLine(o + const Offset(4, -4), o + const Offset(-4, 4), x);
     }
-    if (on) {
+    // handles on every frame, so resizing never has to be discovered: the
+    // selected one's in full, the rest a little quieter
+    {
       // edge handles: pull a side for width, the bottom for height
       final o = r.outerRect;
-      final fill = Paint()..color = p.primary;
+      final fill = Paint()..color = p.primary.withValues(alpha: on ? 1 : 0.6);
       final edge = Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.5
@@ -131,10 +135,10 @@ class _FramePainter extends CustomPainter {
         c.drawRRect(pill, edge);
       }
     }
-    if (on) {
+    {
       // resize knob: a filled dot with a diagonal double arrow
       final k = r.outerRect.bottomRight;
-      c.drawCircle(k, _badge, Paint()..color = p.primary);
+      c.drawCircle(k, _badge, Paint()..color = p.primary.withValues(alpha: on ? 1 : 0.75));
       final a = Paint()
         ..color = p.bg
         ..strokeWidth = 1.8
@@ -205,6 +209,56 @@ class _EditLayerState extends State<EditLayer> {
 
   CanvasCtl get ctl => widget.ctl;
 
+  @override
+  void initState() {
+    super.initState();
+    ctl.addListener(_excludeSoon);
+    _excludeSoon();
+  }
+
+  @override
+  void didUpdateWidget(EditLayer old) {
+    super.didUpdateWidget(old);
+    _excludeSoon();
+  }
+
+  @override
+  void dispose() {
+    ctl.removeListener(_excludeSoon);
+    Native.gestureExclude(const []);
+    super.dispose();
+  }
+
+  // Side handles sit near the screen edges, right where Android's back swipe
+  // starts: tell the system to leave those spots to us while editing.
+  List<Rect> _excluded = const [];
+  bool _excludeQueued = false;
+  void _excludeSoon() {
+    if (_excludeQueued) return;
+    _excludeQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _excludeQueued = false;
+      if (!mounted) return;
+      final box = _box;
+      if (box == null || !box.hasSize) return;
+      final w = box.size.width;
+      final rects = <Rect>[];
+      for (final id in widget.ids) {
+        final r = ctl.rectOf(id, box);
+        if (r == null) continue;
+        final f = r.inflate(_out);
+        for (final at in [f.centerLeft, f.centerRight, f.bottomRight, f.topLeft]) {
+          if (at.dx > 56 && at.dx < w - 56) continue; // nowhere near an edge
+          final g = box.localToGlobal(at);
+          rects.add(Rect.fromCenter(center: g, width: 64, height: 64));
+        }
+      }
+      if (listEquals(rects, _excluded)) return;
+      _excluded = rects;
+      Native.gestureExclude(rects);
+    });
+  }
+
   /// What sits under [pos]: the selected one first, then the smallest.
   (String, _Part)? _hit(Offset pos) {
     final box = _box;
@@ -216,12 +270,10 @@ class _EditLayerState extends State<EditLayer> {
       final r = ctl.rectOf(id, box);
       if (r == null) continue;
       final f = r.inflate(_out);
-      if (id == ctl.sel) {
-        if ((pos - f.bottomRight).distance < _badge + 12) return (id, _Part.knob);
-        if ((pos - f.centerLeft).distance < 22) return (id, _Part.left);
-        if ((pos - f.centerRight).distance < 22) return (id, _Part.right);
-        if ((pos - f.bottomCenter).distance < 22) return (id, _Part.bottom);
-      }
+      if ((pos - f.bottomRight).distance < _badge + 12) return (id, _Part.knob);
+      if ((pos - f.centerLeft).distance < 22) return (id, _Part.left);
+      if ((pos - f.centerRight).distance < 22) return (id, _Part.right);
+      if ((pos - f.bottomCenter).distance < 22) return (id, _Part.bottom);
       if (!widget.fixed.contains(id) && (pos - f.topLeft).distance < _badge + 10) return (id, _Part.remove);
       // small things get a finger-sized target
       final t = Rect.fromCenter(center: f.center, width: max(f.width, 48), height: max(f.height, 48));
@@ -248,6 +300,7 @@ class _EditLayerState extends State<EditLayer> {
     _p0 = e.localPosition;
     _moved = false;
     _pinching = false;
+    _atLimit = false;
     final box = _box;
     _r0 = _id == null || box == null ? null : ctl.rectOf(_id!, box);
     _s0 = _id == null ? 1 : widget.scaleOf(_id!);
@@ -274,6 +327,31 @@ class _EditLayerState extends State<EditLayer> {
     }
     _id = null;
     ctl.guides.value = (x: null, y: null);
+  }
+
+  /// Width/height stretch limits: each on its own, and of one against the other.
+  static const _stretch = (0.6, 2.2);
+  static const _ratio = (0.75, 1.6); // height ÷ width, against how it was drawn
+
+  bool _atLimit = false;
+
+  /// clamp that tolerates bounds which cross (an old saved stretch can make
+  /// them): the lower one wins.
+  static double _between(double v, double lo, double hi) => max(lo, min(v, hi));
+
+  /// A tick the moment a handle reaches its limit, not on every frame there.
+  void _limit(bool hit) {
+    if (hit && !_atLimit) HapticFeedback.selectionClick();
+    _atLimit = hit;
+  }
+
+  /// Size from the knob or a pinch, kept between the limits and on screen.
+  void _setScale(String id, double want, Rect r0, Size size) {
+    final fit = _s0 * (size.width - 12) / max(r0.width, 1); // as wide as the screen, no wider
+    final s = _between(want, widget.minScale, min(widget.maxScale, fit));
+    _limit((s - want).abs() > 0.001);
+    ctl.liveScale[id] = s;
+    ctl.changed();
   }
 
   void _commit(String id) {
@@ -305,21 +383,28 @@ class _EditLayerState extends State<EditLayer> {
       final c = r0.center;
       final k0 = (r0.inflate(_out).bottomRight - c).distance;
       final k1 = (e.localPosition - c).distance;
-      ctl.liveScale[id] = (_s0 * k1 / max(k0, 1)).clamp(widget.minScale, widget.maxScale);
-      ctl.changed();
+      _setScale(id, _s0 * k1 / max(k0, 1), r0, size);
       return;
     }
     if (_part == _Part.left || _part == _Part.right || _part == _Part.bottom) {
       // it stays centred on x and hangs from its top: a side moves both
       // sides apart, the bottom only itself
+      // Width and height may drift apart only so far (_ratio), and neither
+      // beyond _stretch, so a face keeps its shape; the edge stops at the
+      // limit with a tick instead of squashing the widget flat.
       var sx = _st0.dx, sy = _st0.dy;
+      double want;
       if (_part == _Part.bottom) {
-        sy = _st0.dy * max(16, r0.height + d.dy) / r0.height;
+        want = _st0.dy * (r0.height + d.dy) / r0.height;
+        sy = _between(want, max(_stretch.$1, sx * _ratio.$1), min(_stretch.$2, sx * _ratio.$2));
       } else {
         final grow = (_part == _Part.right ? d.dx : -d.dx) * 2;
-        sx = _st0.dx * min(size.width - 12, max(16, r0.width + grow)) / r0.width;
+        final room = (size.width - 12) / (r0.width / _st0.dx); // widest that still fits the screen
+        want = _st0.dx * (r0.width + grow) / r0.width;
+        sx = _between(want, max(_stretch.$1, sy / _ratio.$2), min(_stretch.$2, min(room, sy / _ratio.$1)));
       }
-      ctl.liveStretch[id] = Offset(sx.clamp(0.3, 4.0), sy.clamp(0.3, 4.0));
+      _limit((want - (_part == _Part.bottom ? sy : sx)).abs() > 0.001);
+      ctl.liveStretch[id] = Offset(sx, sy);
       ctl.changed();
       return;
     }
@@ -385,13 +470,18 @@ class _EditLayerState extends State<EditLayer> {
             if (_id == null) return;
             _pinching = true;
             _s0 = widget.scaleOf(_id!);
+            final box = _box;
+            _r0 = box == null ? null : ctl.rectOf(_id!, box);
+            _atLimit = false;
             ctl.sel = _id;
           },
           onScaleUpdate: (d) {
             if (d.pointerCount < 2 || _id == null) return;
             _pinching = true;
-            ctl.liveScale[_id!] = (_s0 * d.scale).clamp(widget.minScale, widget.maxScale);
-            ctl.changed();
+            final box = _box, r0 = _r0 ?? (box == null ? null : ctl.rectOf(_id!, box));
+            if (box == null || r0 == null) return;
+            _r0 ??= r0;
+            _setScale(_id!, _s0 * d.scale, r0, box.size);
           },
           child: Stack(
             children: [

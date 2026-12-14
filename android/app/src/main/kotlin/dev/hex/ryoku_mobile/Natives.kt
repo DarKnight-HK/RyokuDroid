@@ -77,6 +77,15 @@ object Natives {
                 main.post { result.success(list) }
             }
             "appsVersion" -> result.success(appsVersion)
+            // edit handles near a screen edge: keep the system back swipe off them
+            "gestureExclude" -> {
+                val d = a.resources.displayMetrics.density
+                val rects = (call.argument<List<List<Double>>>("rects") ?: emptyList()).map { r ->
+                    android.graphics.Rect((r[0] * d).toInt(), (r[1] * d).toInt(), (r[2] * d).toInt(), (r[3] * d).toInt())
+                }
+                (a as? Activity)?.window?.decorView?.systemGestureExclusionRects = rects
+                result.success(null)
+            }
             "launch" -> {
                 val i = a.packageManager.getLaunchIntentForPackage(call.argument<String>("pkg")!!)
                 if (i != null) start(a, i, launchOptions(a, call))

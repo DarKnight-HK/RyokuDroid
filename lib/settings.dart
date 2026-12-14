@@ -100,10 +100,13 @@ class Cfg {
   double wScale(String id, {bool home = false}) => (_st(id, home)?['s'] as num?)?.toDouble() ?? 1;
 
   /// Width and height stretch on top of the size, from the frame's edge handles.
-  Offset wStretch(String id, {bool home = false}) => Offset(
-    (_st(id, home)?['sx'] as num?)?.toDouble() ?? 1,
-    (_st(id, home)?['sy'] as num?)?.toDouble() ?? 1,
-  );
+  /// Kept inside the same limits the handles stop at (each 0.6–2.2, height
+  /// 0.6–1.7× the width), so one stretched too far before reads back sane.
+  Offset wStretch(String id, {bool home = false}) {
+    final sx = ((_st(id, home)?['sx'] as num?)?.toDouble() ?? 1).clamp(0.6, 2.2);
+    final sy = ((_st(id, home)?['sy'] as num?)?.toDouble() ?? 1).clamp(0.6, 2.2);
+    return Offset(sx, sy.clamp(sx * 0.75, sx * 1.6).clamp(0.6, 2.2));
+  }
 
   Cfg withStretch(String id, Offset s, {bool home = false}) =>
       withStyle(id, 'sx', s.dx, home: home).withStyle(id, 'sy', s.dy, home: home);

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' show Rect;
 
 import 'package:flutter/services.dart';
 
@@ -214,6 +215,13 @@ class Native {
   static Future<bool> barOn() async => await _ch.invokeMethod<bool>('barOn') ?? false;
   static Future<void> barSettings() => _ch.invokeMethod('barSettings');
   static Future<void> previewLock() => _ch.invokeMethod('previewLock');
+
+  /// Screen areas (logical px, l/t/r/b) where the system back swipe stays off.
+  static Future<void> gestureExclude(List<Rect> rects) => _ch
+      .invokeMethod('gestureExclude', {
+        'rects': [for (final r in rects) [r.left, r.top, r.right, r.bottom]],
+      })
+      .catchError((_) {});
 
   static Future<(String, int)> net() async {
     final m = await _ch.invokeMapMethod<String, dynamic>('net');
