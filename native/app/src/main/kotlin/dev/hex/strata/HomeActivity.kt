@@ -72,4 +72,6 @@ class HomeActivity : ComponentActivity(), HomeHost {
 
     /** Needs the bar's accessibility service, which arrives with the bar port. */
     override fun lock() {}
+
+    override fun editLock() = LockActivity.open(this, edit = true)
 }

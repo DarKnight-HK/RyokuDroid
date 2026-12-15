@@ -36,6 +36,7 @@ val homeWidgetIds = listOf("clock", "date", "battery", "text", "alarm", "calenda
 data class Frac(val x: Double, val y: Double)
 
 /** A screen size in px, for mapping fractions onto the wallpaper as drawn. */
+/** Screen size in dp: the overscan formula in [Cfg.cells] counts in dp, as the scene does. */
 data class Screen(val w: Double, val h: Double)
 
 /**
@@ -283,8 +284,9 @@ data class Cfg(
         }
         val cols = 10
         val (r0, r1, c0, c1) = cells(g[400], y, h, x, w, screen)
-        // the subject may cover the lower part of the digits: that is the effect
-        val rt = r0 + ceil((r1 - r0) * 0.4).toInt().coerceIn(1, r1 - r0)
+        // the subject may cover the lower part of the digits: that is the effect;
+        // past half way the time stops reading
+        val rt = r0 + ceil((r1 - r0) * 0.55).toInt().coerceIn(1, r1 - r0)
         // a date line along the bottom has no top half to spare: it must be clear
         val rb = r1 - ceil((r1 - r0) * 0.22).toInt().coerceIn(1, r1 - r0)
         var sum = 0.0
@@ -299,6 +301,8 @@ data class Cfg(
                 if (r >= rb) bottom += cell
             }
             if (top / (rt - r0) > 0.35) return true
+            // the digits sit mid-box: a column covered past 40% has lost most of its glyph
+            if (all / (r1 - r0) > 0.4) return true
             if (dateBelow && bottom / (r1 - rb) > 0.3) return true
             sum += all / (r1 - r0)
         }

@@ -61,6 +61,8 @@ private val kanjiNum = listOf("一", "二", "三", "四", "五", "六")
 interface HomeHost {
     fun launch(app: App, from: Rect?)
     fun lock()
+    /** The lock screen editor. */
+    fun editLock()
 }
 
 /** The user's lists: dock, workspaces, hidden apps, recents and launch counts. */
@@ -168,8 +170,10 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
     val haptic = LocalHapticFeedback.current
     val d = LocalDensity.current
     val conf = LocalConfiguration.current
-    val hPx = with(d) { conf.screenHeightDp.dp.toPx() }
-    val wPx = with(d) { conf.screenWidthDp.dp.toPx() }
+    // the whole window, as the lock measures it: screenHeightDp leaves out the bars
+    val win = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val hPx = if (win.height > 0) win.height.toFloat() else with(d) { conf.screenHeightDp.dp.toPx() }
+    val wPx = if (win.width > 0) win.width.toFloat() else with(d) { conf.screenWidthDp.dp.toPx() }
 
     // drawer: 0 closed → 1 open, driven directly by the finger
     val sheet = remember { Animatable(0f) }
@@ -355,6 +359,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                         scope.launch { pager.animateScrollToPage(0) }
                         sheets.show { WidgetGallery(home = true) { id -> sheets.close(); addWidget(scope, es, id) } }
                     }
+                    EditTool("錠", "lock", p, modifier = Modifier.weight(1f)) { exitEdit(); host.editLock() }
                     EditTool("完", "done", p, strong = true, modifier = Modifier.weight(1f)) { exitEdit() }
                 },
             ) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
@@ -489,7 +494,7 @@ private fun clockBuried(c: Cfg, wPx: Float, hPx: Float, density: Float, box: and
         (box?.height?.toDouble() ?: (dev.hex.strata.clockHeight(c.clockStyle, sc, c.dateFmt) * density)) / hPx,
         x = at.x,
         w = box?.let { it.width / wPx.toDouble() } ?: (0.75 * sc).coerceIn(0.3, 0.95),
-        screen = Screen(wPx.toDouble(), hPx.toDouble()),
+        screen = Screen(wPx / density.toDouble(), hPx / density.toDouble()),
         dateBelow = c.dateUnder(c.clockStyle),
     )
 }
@@ -504,7 +509,8 @@ private fun Placed(
     alpha: () -> Float,
 ) {
     val at = es.live[id] ?: cfg.placeOf(id, home = true) ?: dev.hex.strata.Frac(0.5, 0.3)
-    val screen = Screen(wPx.toDouble(), hPx.toDouble())
+    val density = LocalDensity.current.density
+    val screen = Screen(wPx / density.toDouble(), hPx / density.toDouble())
     val (face, date) = if (id == "clock") cfg.clockLum(cfg.clockStyle, at.y, (box?.height ?: 360) / hPx.toDouble(), at.x, (box?.width ?: (wPx * 0.7f).toInt()) / wPx.toDouble(), screen) else null to null
     PlacedAt(at, Modifier.graphicsLayer { this.alpha = alpha() }) {
         Box(Modifier.onSizeChanged { if (it != box) onBox(it) }.editFrame(es, id, cfg.pal)) { WidgetFace(id, cfg, home = true, scale = es.liveScale[id], stretch = es.liveStretch[id], lum = if (id == "clock") face else cfg.wallLumAt(at.y, 0.06, at.x, 0.45, screen), dateLum = date) }
@@ -513,8 +519,9 @@ private fun Placed(
 
 @Composable
 private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
+    val density = LocalDensity.current.density
     // dark ink over a bright sky, like a light status bar
-    val p = cfg.pal.inkFor(cfg.wallLumAt(0.0, 0.035, w = 1.0, screen = Screen(wPx.toDouble(), hPx.toDouble())))
+    val p = cfg.pal.inkFor(cfg.wallLumAt(0.0, 0.035, w = 1.0, screen = Screen(wPx / density.toDouble(), hPx / density.toDouble())))
     val now by Sys.now.collectAsState()
     val bat by Sys.battery.collectAsState()
     val net by Sys.net.collectAsState()
