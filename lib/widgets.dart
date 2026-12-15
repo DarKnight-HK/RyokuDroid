@@ -1126,8 +1126,24 @@ class Parallax {
       _sub = null;
       return;
     }
-    // game rate (50 Hz): at the old 5 Hz a tilt reached the screen in steps, late
-    _sub ??= accelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(_sample);
+    _listen(fast: true);
+  }
+
+  // Game rate (50 Hz) while the phone moves: at 5 Hz a tilt reached the
+  // screen in steps, late. Lying still, 50 Hz delivered to the main thread
+  // cost ~7% CPU for nothing: drop to 5 Hz until it moves again.
+  static bool _fast = true;
+  static int _still = 0; // samples in a row without real movement
+  static Offset _last = Offset.zero;
+
+  static void _listen({required bool fast}) {
+    if (_sub != null && _fast == fast) return;
+    _sub?.cancel();
+    _fast = fast;
+    _still = 0;
+    _sub = accelerometerEventStream(
+      samplingPeriod: fast ? SensorInterval.gameInterval : SensorInterval.normalInterval,
+    ).listen(_sample);
   }
 
   /// Runs at the sensor's rate, no ticker of its own: the ease advances one
@@ -1137,6 +1153,19 @@ class Parallax {
   /// most 50 frames a second, never the display's full rate.
   static void _sample(AccelerometerEvent e) {
     final raw = Offset((-e.x / 4).clamp(-1.0, 1.0), ((e.y - 6) / 4).clamp(-1.0, 1.0));
+    // against where it came to rest, not the last sample: sensor noise jitters
+    // sample to sample but never drifts this far
+    final moved = (raw - _last).distance > 0.05;
+    if (moved) _last = raw;
+    if (!_fast) {
+      if (moved) _listen(fast: true); // picked up: smooth again from the next sample
+      return;
+    }
+    _still = moved ? 0 : _still + 1;
+    if (_still > 75) {
+      _listen(fast: false); // ~1.5 s at rest and the scene has settled
+      return;
+    }
     _smooth = Offset.lerp(_smooth, raw, 0.45)!; // takes the sensor's shimmer out
     final next = Offset.lerp(tilt.value, _smooth, 0.25)!;
     final px = 22 * Store.cfg.value.parallax; // layer travel per unit of tilt
