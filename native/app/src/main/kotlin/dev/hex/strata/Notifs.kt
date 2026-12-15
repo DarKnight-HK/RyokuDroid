@@ -1,0 +1,253 @@
+package dev.hex.strata
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Icon
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.util.concurrent.Executors
+
+data class NAction(val title: String, val reply: Boolean)
+
+data class Notif(
+    val key: String,
+    val pkg: String,
+    val app: String,
+    val title: String,
+    val text: String?,
+    val sub: String?,
+    val time: Long,
+    val clearable: Boolean,
+    val ongoing: Boolean,
+    val silent: Boolean,
+    val color: Int,
+    val icon: Bitmap?,
+    val large: Bitmap?,
+    val picture: Bitmap?,
+    /** progress, max, indeterminate */
+    val progress: Triple<Int, Int, Boolean>?,
+    val msgs: List<Pair<String, String>>,
+    val actions: List<NAction>,
+)
+
+data class Media(val title: String, val artist: String, val pkg: String, val playing: Boolean, val art: Bitmap?)
+
+/**
+ * Notification access. Android pushes changes to the listener; the list is
+ * only read while something on screen shows it (the lock, the control center).
+ */
+class NotifService : NotificationListenerService() {
+    override fun onListenerConnected() { instance = this; Notifs.changed() }
+    override fun onListenerDisconnected() { if (instance === this) instance = null }
+    override fun onNotificationPosted(sbn: StatusBarNotification) = Notifs.changed()
+    override fun onNotificationRemoved(sbn: StatusBarNotification) = Notifs.changed()
+    override fun onInterruptionFilterChanged(f: Int) = Notifs.changed()
+
+    companion object {
+        @Volatile var instance: NotifService? = null
+    }
+}
+
+object Notifs {
+    private val _list = MutableStateFlow<List<Notif>>(emptyList())
+    val list: StateFlow<List<Notif>> = _list
+    private val _media = MutableStateFlow<Media?>(null)
+    val media: StateFlow<Media?> = _media
+    private val _dnd = MutableStateFlow(false)
+    val dnd: StateFlow<Boolean> = _dnd
+
+    private val io = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private var watchers = 0
+    private val labels = HashMap<String, String>()
+
+    /** Something showing notifications came on screen ([on]) or went away. */
+    fun watch(on: Boolean) {
+        watchers = (watchers + if (on) 1 else -1).coerceAtLeast(0)
+        if (on) refresh()
+    }
+
+    fun changed() { if (watchers > 0) main.post { refresh() } }
+
+    /** Notification access granted; rebinds the listener if it was dropped (after an update). */
+    fun access(c: Context): Boolean {
+        val on = Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners")
+            ?.contains(ComponentName(c, NotifService::class.java).flattenToString()) == true
+        if (on && NotifService.instance == null) NotificationListenerService.requestRebind(ComponentName(c, NotifService::class.java))
+        return on
+    }
+
+    /** The system's "show sensitive content on the lock screen" choice. */
+    fun showPrivate(c: Context) = Settings.Secure.getInt(c.contentResolver, "lock_screen_allow_private_notifications", 1) == 1
+
+    fun refresh() {
+        val s = NotifService.instance ?: return
+        io.execute {
+            val l = runCatching { read(s) }.getOrDefault(emptyList())
+            val m = runCatching { readMedia() }.getOrNull()
+            val d = runCatching { s.currentInterruptionFilter != NotificationListenerService.INTERRUPTION_FILTER_ALL }.getOrDefault(false)
+            main.post { _list.value = l; _media.value = m; _dnd.value = d }
+        }
+    }
+
+    private fun appName(s: Context, pkg: String) = labels.getOrPut(pkg) {
+        runCatching { s.packageManager.getApplicationLabel(s.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+    }
+
+    /**
+     * Everything the stock shade shows: ongoing and silent ones too, actions,
+     * inline reply, avatars, pictures, progress and the last lines of a
+     * conversation. Media notifications are left to the media card.
+     */
+    private fun read(s: NotificationListenerService): List<Notif> {
+        val ranking = runCatching { s.currentRanking }.getOrNull()
+        val r = NotificationListenerService.Ranking()
+        return s.activeNotifications
+            .filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            .filter { it.notification.extras.getString(Notification.EXTRA_TEMPLATE)?.contains("MediaStyle") != true }
+            .filter { it.packageName != s.packageName }
+            .filter {
+                val e = it.notification.extras
+                !e.getCharSequence(Notification.EXTRA_TITLE).isNullOrBlank() ||
+                    !e.getCharSequence(Notification.EXTRA_TEXT).isNullOrBlank() ||
+                    e.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java)?.isNotEmpty() == true
+            }
+            .sortedByDescending { it.postTime }
+            .take(60)
+            .map { sbn ->
+                val n = sbn.notification
+                val e = n.extras
+                val silent = ranking?.getRanking(sbn.key, r) == true && r.importance <= NotificationManager.IMPORTANCE_LOW
+                val msgs = e.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java)?.mapNotNull {
+                    val b = it as? android.os.Bundle ?: return@mapNotNull null
+                    @Suppress("DEPRECATION")
+                    val who = (b.get("sender_person") as? android.app.Person)?.name?.toString() ?: b.getCharSequence("sender")?.toString() ?: ""
+                    who to (b.getCharSequence("text")?.toString() ?: "")
+                }?.takeLast(4) ?: emptyList()
+                val pmax = e.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+                val indet = e.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
+                Notif(
+                    key = sbn.key,
+                    pkg = sbn.packageName,
+                    app = appName(s, sbn.packageName),
+                    title = (e.getCharSequence(Notification.EXTRA_TITLE) ?: e.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE))?.toString() ?: "",
+                    text = (e.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: e.getCharSequence(Notification.EXTRA_TEXT))?.toString(),
+                    sub = e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
+                    time = sbn.postTime,
+                    clearable = sbn.isClearable,
+                    ongoing = sbn.isOngoing,
+                    silent = silent,
+                    color = n.color,
+                    icon = n.smallIcon?.let { draw(s, it, 48) },
+                    large = n.getLargeIcon()?.let { draw(s, it, 96) },
+                    picture = e.getParcelable(Notification.EXTRA_PICTURE, Bitmap::class.java)?.let { scaled(it, 480) },
+                    progress = if (pmax > 0 || indet) Triple(e.getInt(Notification.EXTRA_PROGRESS, 0), pmax, indet) else null,
+                    msgs = msgs,
+                    actions = (n.actions ?: emptyArray()).map { NAction(it.title?.toString() ?: "", it.remoteInputs?.any { ri -> ri.allowFreeFormInput } == true) },
+                )
+            }
+    }
+
+    private fun draw(c: Context, icon: Icon, size: Int): Bitmap? {
+        val d = runCatching { icon.loadDrawable(c) }.getOrNull() ?: return null
+        val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        d.setBounds(0, 0, size, size)
+        d.draw(Canvas(b))
+        return b
+    }
+
+    private fun scaled(b: Bitmap, w: Int): Bitmap =
+        if (b.width <= w) b else Bitmap.createScaledBitmap(b, w, w * b.height / b.width.coerceAtLeast(1), true)
+
+    // ---------------------------------------------------------- acting on one
+
+    private fun find(key: String) = NotifService.instance?.activeNotifications?.firstOrNull { it.key == key }
+
+    /** Background activity starts from a listener need the opt-in on 14+. */
+    private fun bal() = android.app.ActivityOptions.makeBasic()
+        .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle()
+
+    fun open(key: String): Boolean {
+        val sbn = find(key) ?: return false
+        return runCatching {
+            sbn.notification.contentIntent?.send(null, 0, null, null, null, null, bal())
+            if (sbn.notification.flags and Notification.FLAG_AUTO_CANCEL != 0) NotifService.instance?.cancelNotification(key)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** Press an action button; with [reply], fill its text field the way the shade does. */
+    fun action(key: String, i: Int, reply: String?): Boolean {
+        val s = NotifService.instance ?: return false
+        val a = find(key)?.notification?.actions?.getOrNull(i) ?: return false
+        return runCatching {
+            val ris = a.remoteInputs
+            if (reply != null && !ris.isNullOrEmpty()) {
+                val fill = Intent()
+                val res = android.os.Bundle()
+                for (ri in ris) res.putCharSequence(ri.resultKey, reply)
+                android.app.RemoteInput.addResultsToIntent(ris, fill, res)
+                a.actionIntent.send(s, 0, fill, null, null, null, bal())
+            } else a.actionIntent.send(null, 0, null, null, null, null, bal())
+            true
+        }.getOrDefault(false)
+    }
+
+    fun snooze(key: String, minutes: Int) { runCatching { NotifService.instance?.snoozeNotification(key, minutes * 60_000L) } }
+    fun dismiss(key: String) { runCatching { NotifService.instance?.cancelNotification(key) } }
+    fun dismissAll() { runCatching { NotifService.instance?.cancelAllNotifications() } }
+
+    /** DND through the listener: no extra permission needed. */
+    fun setDnd(on: Boolean) {
+        NotifService.instance?.requestInterruptionFilter(
+            if (on) NotificationListenerService.INTERRUPTION_FILTER_PRIORITY else NotificationListenerService.INTERRUPTION_FILTER_ALL,
+        )
+        _dnd.value = on
+    }
+
+    // ---------------------------------------------------------- media
+
+    private fun controller(): MediaController? {
+        val s = NotifService.instance ?: return null
+        val sessions = runCatching { s.getSystemService(MediaSessionManager::class.java).getActiveSessions(ComponentName(s, NotifService::class.java)) }.getOrNull() ?: return null
+        return sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: sessions.firstOrNull()
+    }
+
+    private fun readMedia(): Media? {
+        val c = controller() ?: return null
+        val m = c.metadata ?: return null
+        val art = m.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) ?: m.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        return Media(
+            m.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "",
+            m.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "",
+            c.packageName,
+            c.playbackState?.state == PlaybackState.STATE_PLAYING,
+            art?.let { scaled(it, 160) },
+        )
+    }
+
+    fun mediaAction(a: String) {
+        val c = controller() ?: return
+        val t = c.transportControls
+        when (a) {
+            "toggle" -> if (c.playbackState?.state == PlaybackState.STATE_PLAYING) t.pause() else t.play()
+            "next" -> t.skipToNext()
+            "prev" -> t.skipToPrevious()
+        }
+        main.postDelayed({ refresh() }, 300)
+    }
+}

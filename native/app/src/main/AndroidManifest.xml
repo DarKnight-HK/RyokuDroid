@@ -36,5 +36,33 @@
             android:excludeFromRecents="true"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"/>
+        <activity
+            android:name=".UnlockActivity"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity="dev.hex.strata.unlock"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:theme="@style/Unlock"/>
+        <service
+            android:name=".BarService"
+            android:exported="false"
+            android:label="Strata bar"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/bar_service"/>
+        </service>
+        <service
+            android:name=".NotifService"
+            android:exported="false"
+            android:label="Strata notifications"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService"/>
+            </intent-filter>
+        </service>
     </application>
 </manifest>

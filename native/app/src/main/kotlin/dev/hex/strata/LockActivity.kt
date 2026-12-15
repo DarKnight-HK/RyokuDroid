@@ -61,8 +61,7 @@ class LockActivity : ComponentActivity(), LockHost {
         })
     }
 
-    /** Screen off needs the bar's accessibility service (step 4). */
-    override fun sleep() {}
+    override fun sleep() { BarService.instance?.action("lock") }
 
     override fun close() = finish()
 

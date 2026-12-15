@@ -22,7 +22,7 @@ object Parallax {
     val tilt: StateFlow<Offset> = _tilt
 
     private var sm: SensorManager? = null
-    private var on = false // the screen that shows the scene wants it
+    private var users = 0 // screens showing the scene right now (home, the lock)
     private val holds = mutableSetOf<Any>() // things covering the scene right now
     private var registered = false
     private var fast = true
@@ -32,12 +32,12 @@ object Parallax {
 
     fun start(ctx: Context) {
         sm = sm ?: ctx.getSystemService(SensorManager::class.java)
-        on = true
+        users++
         apply()
     }
 
     fun stop() {
-        on = false
+        if (users > 0) users--
         apply()
     }
 
@@ -48,7 +48,7 @@ object Parallax {
 
     /** Strength changed in settings. */
     fun apply() {
-        val run = on && holds.isEmpty() && Store.cfg.value.parallax > 0
+        val run = users > 0 && holds.isEmpty() && Store.cfg.value.parallax > 0
         if (!run) unregister() else listen(fast = true)
     }
 

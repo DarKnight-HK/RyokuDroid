@@ -43,6 +43,11 @@ class HomeActivity : ComponentActivity(), HomeHost {
     // home pressed while home is in front
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // debug builds: raise the overlay lock without the screen going off (adb testing)
+        if (intent.getBooleanExtra("debugLock", false) && applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            BarService.instance?.let { LockOverlay.show(it) }
+            return
+        }
         if (Intent.ACTION_MAIN == intent.action) HomeKey.handler()
     }
 
@@ -70,8 +75,8 @@ class HomeActivity : ComponentActivity(), HomeHost {
         startActivity(i, opts)
     }
 
-    /** Needs the bar's accessibility service, which arrives with the bar port. */
-    override fun lock() {}
+    /** Screen off: only the bar's accessibility service may do it. */
+    override fun lock() { BarService.instance?.action("lock") }
 
     override fun editLock() = LockActivity.open(this, edit = true)
 }

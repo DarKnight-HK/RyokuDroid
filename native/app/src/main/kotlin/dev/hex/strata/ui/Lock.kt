@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -57,6 +59,8 @@ import kotlinx.coroutines.launch
 interface LockHost {
     /** Swipe finished: hand over to the keyguard (or just leave, when there is none). */
     fun unlock()
+    /** A notification tapped on the lock: unlock, then open it. */
+    fun unlockOpen(key: String) = unlock()
     /** Double tap: screen off. */
     fun sleep()
     /** Editor: Done or Cancel. */
@@ -268,6 +272,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                 if (!deep || colsBuried) columns()
                 for (id in freeFront) PlacedAt(at(id)!!) { item(id) }
                 if (!clockBehind && "clock" in w) PlacedAt(clockAt) { item("clock") }
+                if (!editing) Shelf(p, host, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if ("hint" in w) 86.dp else 22.dp)) { spring(drag, 1f) }
                 if (!editing && "hint" in w) Hint(cfg, screen, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp))
             }
 
@@ -380,6 +385,54 @@ private fun Hint(cfg: Cfg, screen: Screen, modifier: Modifier) {
         Text("↑", style = T.mono(look, 16f, q.primary.c()).copy(shadow = glow))
         Spacer(Modifier.height(6.dp))
         Text(T.k(look, "SWIPE · 解錠", "SWIPE UP"), style = T.eyebrow(look, q.fg.c().copy(alpha = 0.85f)).copy(shadow = glow))
+    }
+}
+
+/** Recent notifications, one card per app, newest first: tap to unlock and open. */
+@Composable
+private fun Shelf(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) {
+    val ctx = LocalContext.current
+    val all by dev.hex.strata.Notifs.list.collectAsState()
+    val haptic = LocalHapticFeedback.current
+    val priv = remember(all) { dev.hex.strata.Notifs.showPrivate(ctx) }
+    val groups = remember(all) { all.filter { !it.silent }.groupBy { it.pkg }.values.toList() }
+    if (groups.isEmpty()) return
+    Column(modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        for (g in groups.take(3)) {
+            val n = g.first()
+            Row(
+                Modifier
+                    .padding(bottom = 6.dp)
+                    .fillMaxWidth()
+                    .background(p.bg.c().copy(alpha = 0.62f), RoundedCornerShape(20.dp))
+                    .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); lift(); host.unlockOpen(n.key) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(30.dp).background(p.primary.c().copy(alpha = 0.2f), CircleShape), contentAlignment = Alignment.Center) {
+                    n.icon?.let {
+                        androidx.compose.foundation.Image(
+                            it.asImageBitmap(), null, Modifier.size(16.dp),
+                            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(p.primary.c()),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (priv && n.title.isNotEmpty()) n.title else n.app, maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(14f, p.fg.c(), FontWeight.SemiBold))
+                    Text(
+                        if (priv) n.text ?: n.app else if (g.size > 1) "${g.size} notifications" else "Unlock to see",
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(13f, p.fg.c().copy(alpha = 0.75f)),
+                    )
+                }
+                if (g.size > 1 && priv) Text(
+                    "${g.size}",
+                    Modifier.padding(start = 8.dp).background(p.fg.c().copy(alpha = 0.1f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
+                    style = T.sans(12f, p.fg.c(), FontWeight.SemiBold),
+                )
+            }
+        }
+        if (groups.size > 3) Text("+${groups.size - 3} more apps", style = T.sans(12.5f, p.muted.c(), FontWeight.SemiBold))
     }
 }
 

@@ -1,0 +1,3 @@
+<resources>
+    <string name="bar_desc">Draws the Strata status bar over every app, raises the Strata lock when the screen goes off, and puts the screen to sleep on a double tap. It only checks which app is in front and whether the system status bar is showing, so it can hide over fullscreen apps and Strata itself. It never reads what is on screen.</string>
+</resources>

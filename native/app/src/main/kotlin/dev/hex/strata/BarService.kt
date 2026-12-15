@@ -1,0 +1,568 @@
+package dev.hex.strata
+
+import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.view.Display
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 力 bar everywhere: an accessibility overlay drawn over the system status bar
+ * in every app, and the one thing that raises the lock at screen off. One
+ * plain View, redrawn once a minute and on battery or network change.
+ */
+class BarService : AccessibilityService() {
+    private var bar: Bar? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var fg = "" // package in front
+    private var fullscreen = false
+    private var lastScreen = "" // app/activity last sampled for the bar colour
+    private val rect = android.graphics.Rect()
+
+    private val tick = object : Runnable {
+        override fun run() {
+            refreshNet()
+            main.postDelayed(this, 60_000 - System.currentTimeMillis() % 60_000)
+        }
+    }
+
+    private val events = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    main.removeCallbacks(tick)
+                    raiseLock()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    lockedAt = System.currentTimeMillis()
+                    main.removeCallbacks(tick); tick.run()
+                    // woke inside the lock grace period: the keyguard never locked
+                    if (!getSystemService(KeyguardManager::class.java).isKeyguardLocked) LockOverlay.hide(this@BarService)
+                }
+                // fingerprint/face unlocked the keyguard under the overlay
+                Intent.ACTION_USER_PRESENT -> {
+                    lockedAt = System.currentTimeMillis()
+                    LockOverlay.hide(this@BarService)
+                    LockOverlay.openPending()
+                }
+                Intent.ACTION_AIRPLANE_MODE_CHANGED, "android.net.conn.CONNECTIVITY_CHANGE" -> main.postDelayed({ refreshNet() }, 800)
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val b = bar ?: return
+                    b.level = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 0) * 100 /
+                        i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                    val st = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+                    b.charging = st == android.os.BatteryManager.BATTERY_STATUS_CHARGING || st == android.os.BatteryManager.BATTERY_STATUS_FULL
+                    b.invalidate()
+                }
+            }
+        }
+    }
+
+    private fun raiseLock() { if (Store.cfg.value.lock) LockOverlay.show(this) }
+
+    /**
+     * Display off, straight from DisplayManager: a direct callback, never stuck
+     * behind a busy broadcast queue (an app update floods it, and SCREEN_OFF
+     * then arrives after the user has already woken the phone).
+     */
+    private val display = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            if (id != Display.DEFAULT_DISPLAY) return
+            val st = getSystemService(DisplayManager::class.java).getDisplay(id)?.state
+            val off = st == Display.STATE_OFF || st == Display.STATE_DOZE
+            // the proximity sensor (a call, a voice note at the ear) blanks the
+            // panel but leaves the phone awake: that is not a lock
+            if (off && getSystemService(PowerManager::class.java).isInteractive) return
+            if (off) {
+                if (LockOverlay.showing) LockOverlay.sleep(reset = true) else raiseLock()
+            } else if (st == Display.STATE_ON && LockOverlay.showing) {
+                LockOverlay.wake()
+            } else if (st == Display.STATE_ON && Store.cfg.value.lock && getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+                raiseLock() // safety net: the off signal was missed, never leave the stock lock up
+            }
+        }
+    }
+
+    /** Signal, network type, wifi and the VoLTE/VoWiFi flags, then one redraw. */
+    fun refreshNet() {
+        val b = bar ?: return
+        b.sims = runCatching { Cell.sims(this) }.getOrDefault(emptyList())
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        b.wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        b.air = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+        scanIms()
+        b.invalidate()
+    }
+
+    /** Read VoLTE / VoWiFi off the stock status bar's icon labels (no public API for them). */
+    private fun scanIms() {
+        val found = mutableSetOf<String>()
+        runCatching {
+            for (w in windows) {
+                if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
+                w.getBoundsInScreen(rect)
+                if (rect.top > 0 || rect.height() > resources.displayMetrics.heightPixels / 6) continue
+                val root = w.root ?: continue
+                walk(root) { d ->
+                    val t = d.lowercase(Locale.US)
+                    if ("volte" in t || ("vo" in t && "lte" in t)) found += "VoLTE"
+                    if ("vowifi" in t || "wi-fi calling" in t || "wifi calling" in t || ("vo" in t && "wifi" in t)) found += "VoWiFi"
+                }
+            }
+        }
+        if (found.isEmpty()) found += Cell.imsOf(this)
+        Cell.ims = found
+        bar?.ims = found
+    }
+
+    private fun walk(n: AccessibilityNodeInfo, f: (String) -> Unit) {
+        n.contentDescription?.let { f(it.toString()) }
+        n.text?.let { f(it.toString()) }
+        for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, f) }
+    }
+
+    /** Things only an accessibility service may do. */
+    fun action(name: String) {
+        when (name) {
+            "screenshot" -> main.postDelayed({ performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) }, 450)
+            "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+            "lock" -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            "shade" -> { allowShadeUntil = System.currentTimeMillis() + 15_000; performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) }
+            else -> if (name.startsWith("tile:")) clickTile(name.removePrefix("tile:").split('|'), keep = name.contains("record"))
+        }
+    }
+
+    /**
+     * Toggles with no public API (mobile data, airplane, screen record, dark…):
+     * open the stock quick settings, press the matching tile, close it again.
+     */
+    private fun clickTile(labels: List<String>, keep: Boolean) {
+        allowShadeUntil = System.currentTimeMillis() + 6_000
+        main.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            main.postDelayed({ tryTile(labels, keep, 0) }, 450)
+        }, 250) // let the control center close first
+    }
+
+    private fun tryTile(labels: List<String>, keep: Boolean, n: Int) {
+        var hit: AccessibilityNodeInfo? = null
+        var pager: AccessibilityNodeInfo? = null
+        runCatching {
+            for (w in windows) {
+                if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
+                val root = w.root ?: continue
+                hit = find(root) { node ->
+                    val d = ((node.contentDescription ?: "").toString() + " " + (node.text ?: "")).lowercase(Locale.US)
+                    labels.any { d.contains(it) }
+                }
+                pager = pager ?: find(root) { it.isScrollable }
+                if (hit != null) break
+            }
+        }
+        var h = hit
+        while (h != null && !h.isClickable) h = h.parent
+        if (h != null) {
+            h.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (!keep) main.postDelayed({ performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }, 350)
+        } else if (n < 4) {
+            pager?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            main.postDelayed({ tryTile(labels, keep, n + 1) }, 300)
+        } else performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+    }
+
+    private fun find(n: AccessibilityNodeInfo, ok: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (ok(n)) return n
+        for (i in 0 until n.childCount) n.getChild(i)?.let { c -> find(c, ok)?.let { return it } }
+        return null
+    }
+
+    override fun onServiceConnected() {
+        instance = this
+        getSystemService(DisplayManager::class.java).registerDisplayListener(display, main)
+        val h = statusBarHeight()
+        val v = Bar(this, h)
+        bar = v
+        getSystemService(WindowManager::class.java).addView(v, WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, h,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            title = "StrataBar"
+        })
+        // settings live in this process: the bar follows them as they change
+        scope.launch { Store.cfg.collectLatest { v.take(it) } }
+        registerReceiver(events, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            @Suppress("DEPRECATION") addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+        })
+        tick.run()
+        update()
+    }
+
+    override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) lockedAt = System.currentTimeMillis()
+        // fullscreen apps take the status bar window off screen; follow it
+        val full = statusBarGone()
+        if (full != fullscreen) { fullscreen = full; update() }
+        // front app = the focused application window, not whoever sent the event
+        val pkg = runCatching {
+            windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }?.root?.packageName?.toString()
+        }.getOrNull() ?: return
+        // a screenshot is costly: only when the app's own screen changed
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.packageName == pkg) {
+            val screen = "$pkg/${e.className}"
+            if (screen != lastScreen) { lastScreen = screen; retint() }
+        }
+        if (pkg == fg) return
+        fg = pkg
+        bar?.take(Store.cfg.value)
+        update()
+        retint()
+    }
+
+    private fun statusBarGone(): Boolean = runCatching {
+        val h = bar?.height ?: 0
+        windows.none { w ->
+            w.type == AccessibilityWindowInfo.TYPE_SYSTEM && w.getBoundsInScreen(rect).let { rect.top <= 0 && rect.height() in 1..h * 2 }
+        }
+    }.getOrDefault(false)
+
+    /** Hidden over Strata itself (it has its own bar) and over fullscreen apps. */
+    fun update() {
+        val b = bar ?: return
+        val show = !fullscreen && fg != packageName && fg.isNotEmpty()
+        if (b.visibility == (if (show) View.VISIBLE else View.INVISIBLE)) return
+        b.visibility = if (show) View.VISIBLE else View.INVISIBLE
+        // hidden must also mean untouchable: an invisible window still takes the touch
+        val lp = b.layoutParams as? WindowManager.LayoutParams ?: return
+        lp.flags = if (show) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { getSystemService(WindowManager::class.java).updateViewLayout(b, lp) }
+    }
+
+    /** Take on the front app's own top colour, like the stock bar: one
+     *  screenshot per app/activity switch, sampled just under our bar. */
+    private fun retint() {
+        main.removeCallbacks(sample)
+        main.removeCallbacks(sampleLate)
+        // early, as soon as the new screen has a frame up, then once its enter
+        // animation has settled; tintTo glides between them, never a snap
+        main.postDelayed(sample, 90)
+        main.postDelayed(sampleLate, 420)
+    }
+
+    private val sampleLate = Runnable { sample.run() }
+
+    private val sample = Runnable {
+        val b = bar ?: return@Runnable
+        if (fullscreen || fg == packageName) return@Runnable
+        runCatching {
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                    r.hardwareBuffer.close()
+                    val sw = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                    hw?.recycle()
+                    if (sw == null) return
+                    val y = (b.height + 3).coerceAtMost(sw.height - 1)
+                    var rs = 0; var gs = 0; var bs = 0; var n = 0
+                    var x = sw.width / 10
+                    while (x < sw.width * 9 / 10) {
+                        val c = sw.getPixel(x, y)
+                        rs += Color.red(c); gs += Color.green(c); bs += Color.blue(c); n++
+                        x += sw.width / 24
+                    }
+                    sw.recycle()
+                    val light = (0.299 * rs / n + 0.587 * gs / n + 0.114 * bs / n) > 150
+                    b.tintTo(Color.rgb(rs / n, gs / n, bs / n),
+                        if (light) 0xFF1A1A1A.toInt() else 0xFFF2F2F2.toInt(),
+                        if (light) 0xFF5A5A5A.toInt() else 0xFFB0B0B0.toInt())
+                }
+                override fun onFailure(code: Int) {}
+            })
+        }
+    }
+
+    /** [follow]: the finger is still down on the bar. The control center arrives next; until then, the stock shade. */
+    fun openCc(@Suppress("UNUSED_PARAMETER") follow: Boolean = false) {
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        if (System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) return
+        action("shade")
+    }
+
+    @SuppressLint("DiscouragedApi", "InternalInsetResource")
+    private fun statusBarHeight(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else (32 * resources.displayMetrics.density).toInt()
+    }
+
+    override fun onInterrupt() {}
+
+    override fun onDestroy() {
+        instance = null
+        scope.cancel()
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(display)
+        LockOverlay.hide(this)
+        main.removeCallbacks(tick)
+        runCatching { unregisterReceiver(events) }
+        bar?.let { runCatching { getSystemService(WindowManager::class.java).removeView(it) } }
+        bar = null
+        super.onDestroy()
+    }
+
+    companion object {
+        @Volatile var instance: BarService? = null
+        @Volatile var allowShadeUntil = 0L
+        /** Last time the keyguard was seen up (or the screen woke, or it was just dismissed). */
+        @Volatile var lockedAt = 0L
+        /** Last finger down on our bar: the only thing that may open the panel in an app. */
+        @Volatile var topTouchAt = 0L
+        /** After the keyguard was last seen, its window fades out looking like a shade. */
+        const val UNLOCK_GRACE = 2500L
+    }
+
+    /** time · day on the left, network + battery capsule on the right, camera gap in the middle. */
+    @SuppressLint("ViewConstructor")
+    private inner class Bar(c: Context, private val h: Int) : View(c) {
+        var bg = 0; var fgc = 0; var accent = 0; var muted = 0
+        val urgent = 0xFFFFB4AB.toInt()
+        var level = 0; var charging = false; var air = false
+        var monoLook = false // the Strata look: interface text in the mono face
+        var showDay = true; var showNet = true; var showPct = true
+        var sims: List<Sim> = emptyList(); var wifi = false; var ims: Set<String> = emptySet()
+        private var ts = 0.9f
+        private val d = resources.displayMetrics.density
+        private val mono = resources.getFont(R.font.mono_regular)
+        private val bold = resources.getFont(R.font.mono_bold)
+        private val sans = Typeface.create("sans-serif", Typeface.NORMAL)
+        private val sansBold = Typeface.create("sans-serif", Typeface.BOLD)
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply { hinting = Paint.HINTING_OFF }
+        var time = SimpleDateFormat("HH:mm", Locale.getDefault())
+        private val day = SimpleDateFormat("EEE d", Locale.US)
+        private val r = RectF()
+        private var downY = 0f
+        private var fired = false
+
+        /** Colours and switches from the settings, unless an app's own colour is showing. */
+        fun take(cfg: Cfg) {
+            showDay = cfg.barDay
+            time = SimpleDateFormat(if (cfg.hour24) "HH:mm" else "h:mm", Locale.getDefault())
+            showNet = cfg.barNet
+            showPct = cfg.barPct
+            monoLook = cfg.theme == UiTheme.ryoku
+            ts = cfg.textScale.toFloat()
+            tintAnim?.cancel()
+            bg = cfg.pal.bg; fgc = cfg.pal.fg; accent = cfg.pal.primary; muted = cfg.pal.muted
+            invalidate()
+        }
+
+        /** Width each side cluster may take: the screen minus the camera hole and 70dp around it, halved. */
+        private val side: Float by lazy {
+            val wm = context.getSystemService(WindowManager::class.java)
+            val rects = runCatching { wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRects }.getOrNull()
+            val hole = rects?.firstOrNull { it.top < h }
+            val gap = if (hole == null) 0f else hole.width() + 70 * d
+            (width - gap) / 2 - 18 * d
+        }
+
+        /** Interface text as home draws it: the Strata look uses the mono face, the
+         *  others the system sans, 6% larger with most tracking taken out. */
+        private fun style(size: Float, heavy: Boolean, track: Float = 0f, glyph: Boolean = false) {
+            val sansText = !monoLook && !glyph
+            p.typeface = when {
+                sansText -> if (heavy) sansBold else sans
+                heavy -> bold
+                else -> mono
+            }
+            val px = (if (sansText) size * 1.06f else size) * ts * d
+            p.textSize = px
+            val trackPx = (if (sansText) track * 0.3f else track) * d
+            p.letterSpacing = if (px > 0) trackPx / px else 0f
+        }
+
+        private fun text(cv: Canvas?, t: String, x: Float, cy: Float, color: Int): Float {
+            if (cv != null) {
+                p.color = color
+                val fm = p.fontMetrics
+                cv.drawText(t, x, cy - (fm.ascent + fm.descent) / 2, p)
+            }
+            return p.measureText(t)
+        }
+
+        private fun alpha(c: Int, a: Float) = (c and 0x00FFFFFF) or ((a * 255).toInt() shl 24)
+
+        /** The right capsule's contents; draws when [cv] is given, returns the width either way. */
+        private fun cluster(cv: Canvas?, x0: Float, cy: Float): Float {
+            var x = x0
+            if (showNet) {
+                if (air && !wifi) {
+                    style(12f, false, glyph = true); x += text(cv, "󰀝", x, cy, fgc)
+                } else {
+                    if (air) { style(11f, false, glyph = true); x += text(cv, "󰀝", x, cy, fgc) + 5 * d }
+                    for (tag in ims.sorted()) {
+                        style(7.5f, true)
+                        val tw = p.measureText(tag)
+                        if (cv != null) {
+                            r.set(x, cy - 6 * d, x + tw + 8 * d, cy + 6 * d)
+                            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d; p.color = alpha(muted, 0.7f)
+                            cv.drawRoundRect(r, 2 * d, 2 * d, p)
+                            p.style = Paint.Style.FILL
+                        }
+                        text(cv, tag, x + 4 * d, cy, muted)
+                        x += tw + 14 * d
+                    }
+                    if (!air) for (sim in sims) {
+                        if (sim.data && !wifi && sim.type.isNotEmpty()) {
+                            style(8.5f, true); x += text(cv, sim.type, x, cy - 2 * d, fgc) + 3 * d
+                        }
+                        for (i in 0 until 4) {
+                            if (cv != null) {
+                                p.color = if (i < sim.level) fgc else alpha(muted, 0.3f)
+                                val bh = (4 + i * 2) * d
+                                cv.drawRect(x, cy - bh / 2, x + 2.5f * d, cy + bh / 2, p)
+                            }
+                            x += 4 * d
+                        }
+                        x += 5 * d
+                    }
+                    if (wifi) { style(12f, false, glyph = true); x += text(cv, "󰖩", x, cy, fgc) }
+                    else if (sims.isEmpty()) { style(12f, false, glyph = true); x += text(cv, "󰖪", x, cy, urgent) }
+                }
+                if (cv != null) { p.color = alpha(fgc, 0.2f); cv.drawRect(x + 8 * d, cy - 5 * d, x + 9 * d, cy + 5 * d, p) }
+                x += 17 * d
+            }
+            // battery: 20x10 body, 1.5 inset fill, 1.5x4 nub, bolt when charging
+            val bc = if (level <= 15 && !charging) urgent else if (charging) accent else fgc
+            if (cv != null) {
+                r.set(x + 0.5f * d, cy - 4.5f * d, x + 19.5f * d, cy + 4.5f * d)
+                p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d; p.color = alpha(bc, 0.7f)
+                cv.drawRoundRect(r, 2.5f * d, 2.5f * d, p)
+                p.style = Paint.Style.FILL
+                val inner = 17f * d * (level.coerceIn(5, 100) / 100f)
+                r.set(x + 2.5f * d, cy - 2.5f * d, x + 0.5f * d + inner, cy + 2.5f * d)
+                p.color = bc
+                cv.drawRoundRect(r, 1 * d, 1 * d, p)
+                p.color = alpha(bc, 0.7f)
+                cv.drawRect(x + 20 * d, cy - 2 * d, x + 21.5f * d, cy + 2 * d, p)
+            }
+            x += 21.5f * d
+            if (charging) { style(10f, false, glyph = true); x += 3 * d + text(cv, "󱐋", x + 3 * d, cy, bc) }
+            if (showPct) { style(11f, true, 0.5f); x += 5 * d + text(cv, "$level", x + 5 * d, cy, fgc) }
+            return x - x0
+        }
+
+        override fun onDraw(cv: Canvas) {
+            cv.drawColor(bg)
+            val cy = h * 0.5f
+            val now = Date()
+            var x = 18 * d
+            style(14f, true, 0.5f)
+            x += text(cv, time.format(now), x, cy, fgc)
+            if (showDay) {
+                x += 8 * d
+                p.color = accent
+                cv.drawRect(x, cy - 1.5f * d, x + 3 * d, cy + 1.5f * d, p)
+                x += 11 * d
+                style(11f, false, 0.5f)
+                text(cv, day.format(now).uppercase(Locale.US).replace(".", ""), x, cy, alpha(fgc, 0.7f))
+            }
+            // right capsule: shrunk to fit beside the camera hole, never clipped
+            val pad = 10 * d
+            val items = cluster(null, 0f, cy)
+            val right = width - 18 * d
+            val k = if (items + 2 * pad > side) side / (items + 2 * pad) else 1f
+            cv.save()
+            cv.scale(k, k, right, cy)
+            val pillL = right - items - 2 * pad
+            val ph = 22 * d
+            r.set(pillL, cy - ph / 2, right, cy + ph / 2)
+            p.style = Paint.Style.FILL; p.color = alpha(bg, 0.45f)
+            cv.drawRoundRect(r, ph / 2, ph / 2, p)
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d; p.color = alpha(fgc, 0.10f)
+            cv.drawRoundRect(r, ph / 2, ph / 2, p)
+            p.style = Paint.Style.FILL
+            cluster(cv, pillL + pad, cy)
+            cv.restore()
+        }
+
+        /** Glide to the app's colours instead of snapping (the stock bar fades too). */
+        private var tintAnim: android.animation.ValueAnimator? = null
+        fun tintTo(nbg: Int, nfg: Int, nmuted: Int) {
+            if (nbg == bg && nfg == fgc && nmuted == muted) return
+            tintAnim?.cancel()
+            val (b0, f0, m0) = Triple(bg, fgc, muted)
+            val ev = android.animation.ArgbEvaluator()
+            tintAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 160
+                interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener {
+                    val t = it.animatedFraction
+                    bg = ev.evaluate(t, b0, nbg) as Int
+                    fgc = ev.evaluate(t, f0, nfg) as Int
+                    muted = ev.evaluate(t, m0, nmuted) as Int
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = e.rawY; fired = false
+                    topTouchAt = System.currentTimeMillis()
+                    // touches from waking or unlocking are not the user reaching for the bar
+                    val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
+                    if (locked || System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) fired = true
+                }
+                MotionEvent.ACTION_MOVE -> if (!fired && e.rawY - downY > 6 * d) { fired = true; openCc(follow = true) }
+                MotionEvent.ACTION_UP -> if (!fired) { fired = true; openCc() }
+                MotionEvent.ACTION_CANCEL -> fired = true
+            }
+            return true
+        }
+    }
+}
