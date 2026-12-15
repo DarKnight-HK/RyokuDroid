@@ -468,6 +468,9 @@ class _HomeState extends State<Home> with TickerProviderStateMixin, WidgetsBindi
   // ------------------------------------------------------------- control center
 
   void _ccStatus(AnimationStatus s) {
+    // a picture of the open panel, to hide the stock shade if it slides over home
+    if (s == AnimationStatus.completed) Native.ccSnap(true);
+    if (s == AnimationStatus.dismissed) Native.ccSnap(false);
     if (s == AnimationStatus.dismissed && _ccLive) {
       _ccLive = false;
       ccKey.currentState?.close(); // stop listening, drop media art

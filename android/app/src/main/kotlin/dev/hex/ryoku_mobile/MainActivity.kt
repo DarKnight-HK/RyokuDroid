@@ -83,6 +83,8 @@ open class MainActivity : FlutterActivity() {
                     val h = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
                     runOnUiThread { result.success(android.util.Base64.encodeToString(h, android.util.Base64.NO_WRAP)) }
                 }
+                // home's panel fully open / closed: the bar keeps a picture to cover the stock shade
+                "ccSnap" -> { BarService.instance?.snapHome(call.argument<Boolean>("on") == true); result.success(true) }
                 "barOn" -> result.success(BarService.instance != null)
                 "barSettings" -> {
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

@@ -225,6 +225,7 @@ class Native {
     }
   }
 
+  static Future<void> ccSnap(bool on) => _ch.invokeMethod('ccSnap', {'on': on});
   static Future<int?> nextAlarm() => _ch.invokeMethod<int>('nextAlarm');
   static Future<Map<String, bool>> states() async => (await _ch.invokeMapMethod<String, bool>('states')) ?? const {};
   static Future<bool> rotate(bool on) async => await _ch.invokeMethod<bool>('rotate', {'on': on}) ?? false;

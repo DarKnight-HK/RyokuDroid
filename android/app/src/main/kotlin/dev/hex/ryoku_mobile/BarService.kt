@@ -79,6 +79,7 @@ class BarService : AccessibilityService() {
         val cm = getSystemService(android.net.ConnectivityManager::class.java)
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         b.wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        b.air = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1
         scanIms()
         b.invalidate()
     }
@@ -261,6 +262,9 @@ class BarService : AccessibilityService() {
                     // Ryoku's home draws its own panel (it may already be
                     // following the finger): a second one on top would make two
                     home.pullCc()
+                    // but home is an app, under the shade: cover the shade with
+                    // the same panel until it has collapsed, or it shows for a beat
+                    coverShade()
                 } else if (cc.showing) takeFocus(0) else openCc()
             }
             return
@@ -354,8 +358,14 @@ class BarService : AccessibilityService() {
      *  screenshot per app/activity switch, sampled just under our bar. */
     private fun retint() {
         main.removeCallbacks(sample)
-        main.postDelayed(sample, 380) // after the app's enter animation
+        main.removeCallbacks(sampleLate)
+        // early, as soon as the new screen has a frame up, then once more when its
+        // enter animation has settled; tintTo glides between them, never a snap
+        main.postDelayed(sample, 90)
+        main.postDelayed(sampleLate, 420)
     }
+
+    private val sampleLate = Runnable { sample.run() }
 
     private val sample = Runnable {
         val b = bar ?: return@Runnable
@@ -379,10 +389,9 @@ class BarService : AccessibilityService() {
                     sw.recycle()
                     val col = Color.rgb(rs / n, gs / n, bs / n)
                     val light = (0.299 * rs / n + 0.587 * gs / n + 0.114 * bs / n) > 150
-                    b.bg = col
-                    b.fgc = if (light) 0xFF1A1A1A.toInt() else 0xFFF2F2F2.toInt()
-                    b.muted = if (light) 0xFF5A5A5A.toInt() else 0xFFB0B0B0.toInt()
-                    b.invalidate()
+                    b.tintTo(col,
+                        if (light) 0xFF1A1A1A.toInt() else 0xFFF2F2F2.toInt(),
+                        if (light) 0xFF5A5A5A.toInt() else 0xFFB0B0B0.toInt())
                 }
                 override fun onFailure(code: Int) {}
             })
@@ -398,6 +407,7 @@ class BarService : AccessibilityService() {
             time = SimpleDateFormat(if (cfg?.optBoolean("hour24", true) != false) "HH:mm" else "h:mm", Locale.getDefault())
             showNet = cfg?.optBoolean("barNet", true) ?: true
             showPct = cfg?.optBoolean("barPct", true) ?: true
+            monoLook = cfg?.optString("theme") == "ryoku"
             bg = pal?.optLong("bg")?.toInt() ?: 0xFF1D1108.toInt()
             fgc = pal?.optLong("fg")?.toInt() ?: 0xFFF7DECE.toInt()
             accent = pal?.optLong("primary")?.toInt() ?: 0xFFFFB782.toInt()
@@ -425,6 +435,74 @@ class BarService : AccessibilityService() {
         ccOpen = true
         RyokuApp.ccChannel?.invokeMethod("ccOpen", follow)
         takeFocus(0)
+    }
+
+    /**
+     * Home is an app, so the stock shade slides over home's own panel. Ours is
+     * drawn there already, so a picture of it, taken when it finished opening,
+     * goes up over the shade at once (a plain image: no engine, no first frame
+     * to wait for) and comes down the moment the shade has collapsed.
+     */
+    private var homeSnap: Bitmap? = null
+    private var cover: android.widget.ImageView? = null
+
+    /** Home's panel opened fully ([on]) or closed: take or drop its picture. */
+    fun snapHome(on: Boolean) {
+        main.removeCallbacks(snap)
+        if (!on) { homeSnap?.recycle(); homeSnap = null; return }
+        main.postDelayed(snap, 450) // its notifications and tiles have loaded by then
+    }
+
+    private val snap = Runnable {
+        if (MainActivity.front == null || android.os.Build.VERSION.SDK_INT < 30) return@Runnable
+        try {
+            takeScreenshot(android.view.Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(r: ScreenshotResult) {
+                    val hw = Bitmap.wrapHardwareBuffer(r.hardwareBuffer, r.colorSpace)
+                    r.hardwareBuffer.close()
+                    if (hw == null) return
+                    if (shadeOpen()) { hw.recycle(); return } // caught the shade itself
+                    homeSnap?.recycle()
+                    homeSnap = hw // hardware bitmap: drawn straight from the GPU buffer
+                }
+                override fun onFailure(code: Int) {}
+            })
+        } catch (_: Exception) {}
+    }
+
+    private fun coverShade() {
+        val b = homeSnap ?: return
+        if (cover != null) return
+        val v = android.widget.ImageView(this).apply {
+            setImageBitmap(b)
+            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+        }
+        try {
+            getSystemService(WindowManager::class.java).addView(v, WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.OPAQUE,
+            ).apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                setFitInsetsTypes(0)
+                windowAnimations = 0
+                title = "RyokuCover"
+            })
+        } catch (_: Exception) { return }
+        cover = v
+        fun check(n: Int) {
+            if (shadeOpen() && n < 40) main.postDelayed({ check(n + 1) }, 40L)
+            else uncover()
+        }
+        main.postDelayed({ check(0) }, 40L)
+    }
+
+    private fun uncover() {
+        val v = cover ?: return
+        cover = null
+        try { getSystemService(WindowManager::class.java).removeViewImmediate(v) } catch (_: Exception) {}
     }
 
     /** Back must reach the panel, not the app under it: take input focus, but only
@@ -458,6 +536,7 @@ class BarService : AccessibilityService() {
         instance = null
         getSystemService(android.hardware.display.DisplayManager::class.java).unregisterDisplayListener(display)
         closeCc()
+        uncover()
         LockOverlay.hide(this)
         main.removeCallbacks(tick)
         try { unregisterReceiver(events) } catch (_: Exception) {}
@@ -483,12 +562,16 @@ class BarService : AccessibilityService() {
     @SuppressLint("ViewConstructor")
     private inner class Bar(c: Context, private val h: Int) : View(c) {
         var bg = 0; var fgc = 0; var accent = 0; var muted = 0
-        var level = 0; var charging = false
+        val urgent = 0xFFFFB4AB.toInt()
+        var level = 0; var charging = false; var air = false
+        var monoLook = false // the Ryoku look: interface text in the mono face
         var showDay = true; var showNet = true; var showPct = true
         var sims: List<Sim> = emptyList(); var wifi = false; var ims: Set<String> = emptySet()
         private val d = resources.displayMetrics.density
         private val mono = Typeface.createFromAsset(c.assets, "flutter_assets/assets/fonts/JetBrainsMonoNerdFont-Regular.ttf")
         private val bold = Typeface.createFromAsset(c.assets, "flutter_assets/assets/fonts/JetBrainsMonoNerdFont-Bold.ttf")
+        private val sans = Typeface.create("sans-serif", Typeface.NORMAL)
+        private val sansBold = Typeface.create("sans-serif", Typeface.BOLD)
         private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply { hinting = Paint.HINTING_OFF }
         private val ts = Store.textScale(c)
         var time = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -499,138 +582,164 @@ class BarService : AccessibilityService() {
         private var lastY = 0f
         private var vt: android.view.VelocityTracker? = null
 
-        /** Right edge of the camera punch hole plus a 12dp margin: the
-         *  right cluster never grows past it. */
-        private val holeEdge: Float by lazy {
+        /** Width each side cluster may take, home's own rule: the screen minus
+         *  the camera hole and 70dp of room around it, halved, less the margin. */
+        private val side: Float by lazy {
             val wm = context.getSystemService(android.view.WindowManager::class.java)
             val rects = try { wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRects } catch (_: Exception) { null }
-            val r = rects?.firstOrNull { it.top < h }
-            if (r != null) r.right + 12 * d else width / 2f + 40 * d
+            val hole = rects?.firstOrNull { it.top < h }
+            val gap = if (hole == null) 0f else hole.width() + 70 * d
+            (width - gap) / 2 - 18 * d
         }
 
-        /** Content width of the right capsule, mirroring onDraw's layout. */
-        private fun capsuleWidth(): Float {
-            var w = 0f
-            if (showNet) {
-                p.typeface = bold
-                for (tag in ims) { p.textSize = 7.5f * ts * d; w += p.measureText(tag) + 12 * d }
-                for (sim in sims) {
-                    if (sim.data && !wifi && sim.type.isNotEmpty()) { p.textSize = 8.5f * ts * d; w += p.measureText(sim.type) + 3 * d }
-                    w += 16 * d + 5 * d
-                }
-                if (wifi) w += 12 * d
-                w += 17 * d
+        /** Interface text as home draws it (R.mono): the Ryoku look uses the mono
+         *  face, the others the system sans, 6% larger with most tracking taken
+         *  out. Icon glyphs always come from the mono (nerd) face. */
+        private fun style(size: Float, heavy: Boolean, track: Float = 0f, glyph: Boolean = false) {
+            val sansText = !monoLook && !glyph
+            p.typeface = when {
+                sansText -> if (heavy) sansBold else sans
+                heavy -> bold
+                else -> mono
             }
-            w += 17.3f * d
-            if (showPct) { p.textSize = 10f * ts * d; w += 4 * d + p.measureText("$level") }
-            return w
+            val px = (if (sansText) size * 1.06f else size) * ts * d
+            p.textSize = px
+            val trackPx = (if (sansText) track * 0.3f else track) * d
+            p.letterSpacing = if (px > 0) trackPx / px else 0f
+        }
+
+        /** Text centred on [cy], like a Flutter Row centres its children. */
+        private fun text(cv: Canvas?, t: String, x: Float, cy: Float, color: Int): Float {
+            if (cv != null) {
+                p.color = color
+                val fm = p.fontMetrics
+                cv.drawText(t, x, cy - (fm.ascent + fm.descent) / 2, p)
+            }
+            return p.measureText(t)
+        }
+
+        private fun alpha(c: Int, a: Float) = (c and 0x00FFFFFF) or ((a * 255).toInt() shl 24)
+
+        /**
+         * The right capsule's contents, exactly home's _topBar: CellMeter, divider,
+         * _BatteryGlyph, percentage. Draws when [cv] is given; returns the width
+         * either way (one routine, so measuring and drawing can never disagree).
+         */
+        private fun cluster(cv: Canvas?, x0: Float, cy: Float): Float {
+            var x = x0
+            if (showNet) {
+                if (air && !wifi) {
+                    style(12f, false, glyph = true); x += text(cv, "\udb80\udc1d", x, cy, fgc)
+                } else {
+                    if (air) { style(11f, false, glyph = true); x += text(cv, "\udb80\udc1d", x, cy, fgc) + 5 * d }
+                    for (tag in ims.sorted()) {
+                        style(7.5f, true)
+                        val tw = p.measureText(tag)
+                        if (cv != null) {
+                            r.set(x, cy - 6 * d, x + tw + 6 * d + 2 * d, cy + 6 * d)
+                            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d; p.color = alpha(muted, 0.7f)
+                            cv.drawRoundRect(r, 2 * d, 2 * d, p)
+                            p.style = Paint.Style.FILL
+                        }
+                        text(cv, tag, x + 4 * d, cy, muted)
+                        x += tw + 8 * d + 6 * d
+                    }
+                    if (!air) for (sim in sims) {
+                        if (sim.data && !wifi && sim.type.isNotEmpty()) {
+                            style(8.5f, true); x += text(cv, sim.type, x, cy - 2 * d, fgc) + 3 * d
+                        }
+                        for (i in 0 until 4) {
+                            if (cv != null) {
+                                p.color = if (i < sim.level) fgc else alpha(muted, 0.3f)
+                                val bh = (4 + i * 2) * d
+                                cv.drawRect(x, cy - bh / 2, x + 2.5f * d, cy + bh / 2, p)
+                            }
+                            x += 4 * d
+                        }
+                        x += 5 * d
+                    }
+                    if (wifi) { style(12f, false, glyph = true); x += text(cv, "\udb81\udda9", x, cy, fgc) }
+                    else if (sims.isEmpty()) { style(12f, false, glyph = true); x += text(cv, "\udb81\uddaa", x, cy, urgent) }
+                }
+                // divider
+                if (cv != null) { p.color = alpha(fgc, 0.2f); cv.drawRect(x + 8 * d, cy - 5 * d, x + 9 * d, cy + 5 * d, p) }
+                x += 17 * d
+            }
+            // battery: 20x10 body, 1.5 inset fill, 1.5x4 nub, bolt when charging
+            val bc = if (level <= 15 && !charging) urgent else if (charging) accent else fgc
+            if (cv != null) {
+                r.set(x + 0.5f * d, cy - 4.5f * d, x + 19.5f * d, cy + 4.5f * d)
+                p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d; p.color = alpha(bc, 0.7f)
+                cv.drawRoundRect(r, 2.5f * d, 2.5f * d, p)
+                p.style = Paint.Style.FILL
+                val inner = 17f * d * (level.coerceIn(5, 100) / 100f)
+                r.set(x + 1.5f * d + 1 * d, cy - 3.5f * d + 1 * d, x + 2.5f * d + inner - 2 * d, cy + 3.5f * d - 1 * d)
+                p.color = bc
+                cv.drawRoundRect(r, 1 * d, 1 * d, p)
+                p.color = alpha(bc, 0.7f)
+                cv.drawRect(x + 20 * d, cy - 2 * d, x + 21.5f * d, cy + 2 * d, p)
+            }
+            x += 21.5f * d
+            if (charging) { style(10f, false, glyph = true); x += 3 * d + text(cv, "\udb85\udc0b", x + 3 * d, cy, bc) }
+            if (showPct) { style(11f, true, 0.5f); x += 5 * d + text(cv, "$level", x + 5 * d, cy, fgc) }
+            return x - x0
         }
 
         override fun onDraw(cv: Canvas) {
             cv.drawColor(bg)
-            val base = h * 0.66f
-            val now = Date()
-            p.textSize = 14f * ts * d
-            p.typeface = bold
-            p.color = fgc
-            val left = 18 * d
-            val t = time.format(now)
-            cv.drawText(t, left, base, p)
-            var x = left + p.measureText(t) + 8 * d
-            if (showDay) {
-            p.color = accent
-            cv.drawRect(x, base - 5.5f * d, x + 3 * d, base - 2.5f * d, p)
-            x += 11 * d
-            p.typeface = mono
-            p.textSize = 11f * ts * d
-            p.color = (fgc and 0x00FFFFFF) or 0xB3000000.toInt()
-            cv.drawText(day.format(now).uppercase(Locale.US), x, base, p)
-            x += p.measureText(day.format(now)) + 10 * d
-            }
-
-            // right capsule, drawn exactly like the home bar's: pill, ims tags, sim
-            // bars, wifi, divider, battery. Too wide for the space beside the
-            // camera hole? shrink it, never clip (the home bar's FittedBox).
-            val pad = 10 * d
-            val items = capsuleWidth()
-            val avail = width - 18 * d - holeEdge
-            val k = if (items + 2 * pad > avail) avail / (items + 2 * pad) else 1f
-            val right = width - 18 * d
             val cy = h * 0.5f
+            val now = Date()
+            // left: time · day, home's Row
+            var x = 18 * d
+            style(14f, true, 0.5f)
+            x += text(cv, time.format(now), x, cy, fgc)
+            if (showDay) {
+                x += 8 * d
+                p.color = accent
+                cv.drawRect(x, cy - 1.5f * d, x + 3 * d, cy + 1.5f * d, p)
+                x += 3 * d + 8 * d
+                style(11f, false, 0.5f)
+                text(cv, day.format(now).uppercase(Locale.US).replace(".", ""), x, cy, alpha(fgc, 0.7f))
+            }
+            // right capsule: shrunk to fit beside the camera hole, never clipped (FittedBox)
+            val pad = 10 * d
+            val items = cluster(null, 0f, cy)
+            val right = width - 18 * d
+            val avail = side
+            val k = if (items + 2 * pad > avail) avail / (items + 2 * pad) else 1f
             cv.save()
             cv.scale(k, k, right, cy)
             val pillL = right - items - 2 * pad
             val ph = 22 * d
             r.set(pillL, cy - ph / 2, right, cy + ph / 2)
-            p.style = Paint.Style.FILL
-            p.color = (bg and 0x00FFFFFF) or 0x73000000
+            p.style = Paint.Style.FILL; p.color = alpha(bg, 0.45f)
             cv.drawRoundRect(r, ph / 2, ph / 2, p)
-            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d
-            p.color = (fgc and 0x00FFFFFF) or 0x1A000000
+            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d; p.color = alpha(fgc, 0.10f)
             cv.drawRoundRect(r, ph / 2, ph / 2, p)
             p.style = Paint.Style.FILL
-            x = pillL + pad
-            val by = cy + 4 * d // baseline of the bars
-            if (showNet) {
-                for (tag in ims.sorted()) {
-                    p.typeface = bold; p.textSize = 7.5f * ts * d; p.color = muted
-                    val tw = p.measureText(tag)
-                    r.set(x, cy - 6 * d, x + tw + 6 * d, cy + 6 * d)
-                    p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d
-                    p.color = (muted and 0x00FFFFFF) or 0xB3000000.toInt()
-                    cv.drawRoundRect(r, 2 * d, 2 * d, p)
-                    p.style = Paint.Style.FILL; p.color = muted
-                    cv.drawText(tag, x + 3 * d, cy + 2.7f * d, p)
-                    x += tw + 6 * d + 6 * d
-                }
-                for (sim in sims) {
-                    if (sim.data && !wifi && sim.type.isNotEmpty()) {
-                        p.typeface = bold; p.textSize = 8.5f * ts * d; p.color = fgc
-                        cv.drawText(sim.type, x, by - 4 * d, p)
-                        x += p.measureText(sim.type) + 3 * d
-                    }
-                    for (i in 0 until 4) {
-                        p.color = if (i < sim.level) fgc else (muted and 0x00FFFFFF) or 0x4D000000
-                        cv.drawRect(x, by - (4 + i * 2) * d, x + 2.5f * d, by, p)
-                        x += 4 * d
-                    }
-                    x += 5 * d
-                }
-                if (wifi) {
-                    p.color = fgc
-                    val wx = x + 6 * d; val wy = by
-                    p.style = Paint.Style.STROKE; p.strokeWidth = 1.4f * d
-                    for (n in 1..3) {
-                        val rr = n * 3f * d
-                        r.set(wx - rr, wy - rr, wx + rr, wy + rr)
-                        cv.drawArc(r, 225f, 90f, false, p)
-                    }
-                    p.style = Paint.Style.FILL
-                    cv.drawCircle(wx, wy - 0.5f * d, 1.2f * d, p)
-                    x += 12 * d
-                }
-                p.color = (fgc and 0x00FFFFFF) or 0x33000000
-                cv.drawRect(x + 8 * d, cy - 5 * d, x + 9 * d, cy + 5 * d, p)
-                x += 17 * d
-            }
-            // battery glyph: 20x10 outlined body, fill to level, 1.5x4 nub
-            val warn = level <= 15 && !charging
-            val bc = if (warn) 0xFFFFB4AB.toInt() else fgc
-            p.style = Paint.Style.STROKE; p.strokeWidth = 1 * d
-            p.color = (bc and 0x00FFFFFF) or 0xB3000000.toInt()
-            r.set(x, cy - 4 * d, x + 16 * d, cy + 4 * d)
-            cv.drawRoundRect(r, 2 * d, 2 * d, p)
-            p.style = Paint.Style.FILL
-            cv.drawRect(x + 16 * d, cy - 1.5f * d, x + 17.3f * d, cy + 1.5f * d, p)
-            p.color = if (charging) accent else bc
-            r.set(x + 1.8f * d, cy - 2.2f * d, x + 1.8f * d + 12.4f * d * (level.coerceIn(5, 100) / 100f), cy + 3 * d)
-            cv.drawRoundRect(r, 1 * d, 1 * d, p)
-            x += 17.3f * d
-            if (showPct) {
-                p.typeface = bold; p.textSize = 10f * ts * d; p.color = fgc
-                cv.drawText("$level", x + 4 * d, cy + 3.4f * d, p)
-            }
+            cluster(cv, pillL + pad, cy)
             cv.restore()
+        }
+
+        /** Glide to the app's colours instead of snapping (the stock bar fades too). */
+        private var tintAnim: android.animation.ValueAnimator? = null
+        fun tintTo(nbg: Int, nfg: Int, nmuted: Int) {
+            if (nbg == bg && nfg == fgc && nmuted == muted) return
+            tintAnim?.cancel()
+            val (b0, f0, m0) = Triple(bg, fgc, muted)
+            val ev = android.animation.ArgbEvaluator()
+            tintAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 160
+                interpolator = android.view.animation.DecelerateInterpolator()
+                addUpdateListener {
+                    val t = it.animatedFraction
+                    bg = ev.evaluate(t, b0, nbg) as Int
+                    fgc = ev.evaluate(t, f0, nfg) as Int
+                    muted = ev.evaluate(t, m0, nmuted) as Int
+                    invalidate()
+                }
+                start()
+            }
         }
 
         @SuppressLint("ClickableViewAccessibility")
