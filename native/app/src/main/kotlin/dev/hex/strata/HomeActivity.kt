@@ -8,12 +8,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import dev.hex.strata.ui.Home
+import dev.hex.strata.ui.StrataTheme
 
 class HomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            StrataTheme {
             Home(
                 load = { loadApps(this) },
                 open = { app, bounds ->
@@ -22,6 +24,7 @@ class HomeActivity : ComponentActivity() {
                     )
                 },
             )
+            }
         }
     }
 

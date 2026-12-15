@@ -46,7 +46,7 @@ fun Home(load: () -> List<App>, open: (App, Rect) -> Unit) {
             ) {
                 Image(app.icon.asImageBitmap(), app.label, Modifier.size(48.dp))
                 Text(
-                    app.label, color = Color.White, fontSize = 12.sp,
+                    app.label, style = T.mono(LocalLook.current, 12f, LocalPal.current.fg.c()),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 4.dp),
                 )

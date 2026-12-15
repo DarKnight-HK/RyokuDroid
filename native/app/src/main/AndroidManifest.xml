@@ -6,6 +6,7 @@
         </intent>
     </queries>
     <application
+        android:name=".StrataApp"
         android:label="Strata (native)"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Home">
