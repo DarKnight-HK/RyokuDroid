@@ -39,6 +39,9 @@ object LockOverlay {
 
     fun show(svc: BarService, e: FlutterEngine) {
         if (host.show(svc, e)) RyokuApp.lockChannel?.invokeMethod("shown", null)
+        // already up (the screen went off on the lock itself): it is never hidden in
+        // between, so tell it the screen slept, or its quick panel stays down
+        else RyokuApp.lockChannel?.invokeMethod("sleep", null)
     }
 
     fun hide(ctx: Context) = host.hide(ctx)

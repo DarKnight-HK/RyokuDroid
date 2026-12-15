@@ -52,7 +52,12 @@ class _LockScreenState extends State<LockScreen> with TickerProviderStateMixin, 
       springTo(drag, 0);
       pull.value = 0;
     });
-    Native.on('wake', _refresh);
+    Native.on('wake', () {
+      pull.value = 0; // belt and braces: never wake to an open panel
+      _refresh();
+    });
+    // screen off while the lock was already up: shut the quick panel
+    Native.on('sleep', () => pull.value = 0);
     // the first raise after a fresh start can beat this engine to its feet,
     // and its "shown" is then lost: ask once
     Native.lockReady().then((up) {
