@@ -76,6 +76,44 @@ class Lists {
         Store.freq = freq
     }
 
+    fun togglePin(pkg: String) {
+        pinned = if (pkg in pinned) pinned - pkg else if (pinned.size < 5) pinned + pkg else pinned
+        Store.pins = pinned
+    }
+
+    fun toggleHidden(pkg: String) {
+        hidden = if (pkg in hidden) hidden - pkg else hidden + pkg
+        recent = recent - pkg
+        Store.hidden = hidden
+        Store.recents = recent
+    }
+
+    /** Put an app on workspace [i] (1-based page), taking it off the others. */
+    fun sendTo(pkg: String, i: Int) {
+        val w = ws.map { it - pkg }.toMutableList()
+        while (w.size < i) w += listOf(emptyList())
+        w[i - 1] = w[i - 1] + pkg
+        ws = w
+        Store.workspaces = ws
+    }
+
+    fun removeFromWorkspace(pkg: String) {
+        ws = ws.map { it - pkg }
+        Store.workspaces = ws
+    }
+
+    fun removeWorkspace(i: Int) {
+        ws = ws.filterIndexed { k, _ -> k != i - 1 }.ifEmpty { listOf(emptyList()) }
+        Store.workspaces = ws
+    }
+
+    /** Most-launched visible apps; recents fill in until counts exist. */
+    fun frequent(byPkg: Map<String, App>): List<App> {
+        val ids = freq.keys.filter { it in byPkg && it !in hidden }.sortedByDescending { freq[it] }.toMutableList()
+        for (r in recent) if (r !in ids && r !in hidden) ids += r
+        return ids.take(5).mapNotNull { byPkg[it] }
+    }
+
     fun addWorkspace() {
         if (ws.size >= 5) return
         ws = ws + listOf(emptyList())
@@ -125,9 +163,17 @@ fun Home(host: HomeHost) {
         host.launch(a, from)
     }
 
+    // long-press menu: the app, and the workspace it was pressed on
+    var menuFor by remember { mutableStateOf<Pair<App, Int?>?>(null) }
+    fun menu(a: App, onWs: Int? = null) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        menuFor = a to onWs
+    }
+
     // home pressed: drawer shut, back to the first page
     HomeKey.handler = {
-        if (sheet.value > 0) settle(0f)
+        if (menuFor != null) menuFor = null
+        else if (sheet.value > 0) settle(0f)
         else if (pager.currentPage > 0) scope.launch { pager.animateScrollToPage(0) }
     }
 
@@ -200,7 +246,7 @@ fun Home(host: HomeHost) {
                 .graphicsLayer { alpha = 1 - sheet.value },
         ) { i ->
             if (i == 0) Spacer(Modifier.fillMaxSize())
-            else Workspace(i, lists.ws[i - 1].mapNotNull { byPkg[it] }, p, ::launch)
+            else Workspace(i, lists.ws[i - 1].mapNotNull { byPkg[it] }, p, ::launch, { menu(it, i) }, if (lists.ws.size > 1 && i == lists.ws.size) ({ lists.removeWorkspace(i) }) else null)
         }
 
         // status bar where the system one used to be
@@ -217,7 +263,7 @@ fun Home(host: HomeHost) {
         ) {
             WorkspaceBar(pages, pager.currentPage, p, lists.ws.size < 5, { scope.launch { pager.animateScrollToPage(it) } }, lists::addWorkspace)
             Spacer(Modifier.height(8.dp))
-            Dock(cfg, lists.pinned.mapNotNull { byPkg[it] }, ::launch) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
+            Dock(cfg, lists.pinned.mapNotNull { byPkg[it] }, ::launch, { menu(it) }) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
         }
 
         // the drawer: not composed at all while closed
@@ -252,11 +298,21 @@ fun Home(host: HomeHost) {
                         }
                     }
                 }
-                Drawer(apps.filter { it.pkg !in lists.hidden }, p, Modifier.nestedScroll(pull)) { a, r ->
-                    launch(a, r)
-                    scope.launch { sheet.snapTo(0f) }
-                }
+                Drawer(
+                    apps.filter { it.pkg !in lists.hidden },
+                    lists.frequent(byPkg),
+                    cfg,
+                    Modifier.nestedScroll(pull),
+                    launch = { a, r -> launch(a, r); scope.launch { sheet.snapTo(0f) } },
+                    menu = { menu(it) },
+                    onHeaderDrag = { dy -> scope.launch { sheet.snapTo((sheet.value - dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
+                    onHeaderDragEnd = { settle(if (sheet.value > 0.5f) 1f else 0f) },
+                )
+
             }
+        }
+        menuFor?.let { (a, onWs) ->
+            AppMenu(a, onWs, lists, p, { menuFor = null }, host)
         }
     }
 }
@@ -382,13 +438,13 @@ private fun WorkspaceBar(pages: Int, current: Int, p: Pal, canAdd: Boolean, go: 
 }
 
 @Composable
-private fun Dock(cfg: Cfg, pins: List<App>, launch: (App, Rect?) -> Unit, openDrawer: () -> Unit) {
+private fun Dock(cfg: Cfg, pins: List<App>, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, openDrawer: () -> Unit) {
     val p = cfg.pal
     val look = LocalLook.current
     Panel(alpha = 0.55f, padding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                for (a in pins) IconCell(a, 48.dp, if (cfg.dockLabels) a.label.lowercase() else null, p, launch, labelSize = 9f, labelColor = p.muted)
+                for (a in pins) IconCell(a, 48.dp, if (cfg.dockLabels) a.label.lowercase() else null, p, launch, labelSize = 9f, labelColor = p.muted, onMenu = menu)
                 if (pins.isEmpty()) Text(
                     if (look.mono) "long-press an app → pin to dock" else "Long-press an app to pin it here",
                     style = T.mono(look, 10f, p.muted.c()),
@@ -407,7 +463,7 @@ private fun Dock(cfg: Cfg, pins: List<App>, launch: (App, Rect?) -> Unit, openDr
 }
 
 @Composable
-private fun Workspace(i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> Unit) {
+private fun Workspace(i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, remove: (() -> Unit)?) {
     val look = LocalLook.current
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -419,6 +475,8 @@ private fun Workspace(i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> U
                 if (look.mono) "WORKSPACE ${i + 1}" else "Page ${i + 1}",
                 style = if (look.mono) T.eyebrow(look, p.muted.c(), 1.1f) else T.sans(15f, p.muted.c(), FontWeight.SemiBold),
             )
+            Spacer(Modifier.weight(1f))
+            if (list.isEmpty() && remove != null) Text("[remove]", style = T.mono(look, 11f, p.muted.c()), modifier = Modifier.noRippleClick(remove))
         }
         Spacer(Modifier.height(14.dp))
         if (list.isEmpty()) {
@@ -430,20 +488,8 @@ private fun Workspace(i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> U
         } else Panel(alpha = 0.45f, padding = PaddingValues(6.dp)) {
             LazyVerticalGrid(GridCells.Fixed(4), userScrollEnabled = false) {
                 items(list, key = { it.pkg }) { a ->
-                    IconCell(a, 48.dp, a.label, p, launch, Modifier.padding(vertical = 8.dp))
+                    IconCell(a, 48.dp, a.label, p, launch, Modifier.padding(vertical = 8.dp), onMenu = menu)
                 }
-            }
-        }
-    }
-}
-
-/** First native drawer: every visible app, A–Z. The full drawer (tabs, search, A–Z strip) comes next. */
-@Composable
-private fun Drawer(apps: List<App>, p: Pal, modifier: Modifier, launch: (App, Rect?) -> Unit) {
-    Box(modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        LazyVerticalGrid(GridCells.Fixed(Store.cfg.value.drawerColumns), contentPadding = PaddingValues(12.dp)) {
-            items(apps, key = { it.pkg }) { a ->
-                IconCell(a, 48.dp, a.label, p, launch, Modifier.padding(vertical = 10.dp))
             }
         }
     }
@@ -460,13 +506,14 @@ private fun IconCell(
     modifier: Modifier = Modifier,
     labelSize: Float = 10.5f,
     labelColor: Int = p.fg,
+    onMenu: ((App) -> Unit)? = null,
 ) {
     var bounds by remember { mutableStateOf<Rect?>(null) }
     Column(
         modifier
             .onGloballyPositioned { bounds = it.boundsInWindow() }
             .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { launch(a, bounds) }),
+            .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onLongClick = onMenu?.let { { it(a) } }, onClick = { launch(a, bounds) }),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         AppIcon(a, size)
@@ -480,4 +527,62 @@ private fun IconCell(
 
 fun Modifier.noRippleClick(on: () -> Unit) = composed {
     combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = on)
+}
+
+/** Long-press menu for an app: a panel at thumb height over a dim veil. */
+@Composable
+private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit, host: HomeHost) {
+    val look = LocalLook.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    @Composable
+    fun item(glyph: String, label: String, on: () -> Unit) = Row(
+        Modifier.fillMaxWidth().noRippleClick { close(); on() }.padding(vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(32.dp)) { Mark(glyph, p.primary.c(), 16f) }
+        Text(if (look.mono) label else label.replaceFirstChar { it.uppercase() }, style = T.mono(look, 14f, p.fg.c()))
+    }
+    Box(
+        Modifier.fillMaxSize().background(p.bg.c().copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { close() } },
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Panel(
+            Modifier.navigationBarsPadding().padding(14.dp).pointerInput(Unit) { detectTapGestures { } },
+            alpha = 0.94f,
+            padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppIcon(a, 34.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(a.label, style = T.mono(look, 15f, p.fg.c(), FontWeight.Bold))
+                }
+                Spacer(Modifier.height(6.dp))
+                item("力", if (a.pkg in lists.pinned) "unpin from dock" else "pin to dock") { lists.togglePin(a.pkg) }
+                Text("SEND TO WORKSPACE", style = T.eyebrow(look, p.muted.c()), modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+                Row {
+                    val n = lists.ws.size + if (lists.ws.size < 5) 1 else 0
+                    for (i in 1..n) {
+                        val on = i == onWs
+                        Box(
+                            Modifier.padding(end = 8.dp).size(44.dp)
+                                .background(p.primary.c().copy(alpha = if (on) T.selectedFill else 0.04f), RoundedCornerShape(T.radius(look) - 2.dp))
+                                .border(1.dp, if (on) p.primary.c() else p.muted.c().copy(alpha = 0.35f), RoundedCornerShape(T.radius(look) - 2.dp))
+                                .noRippleClick { close(); lists.sendTo(a.pkg, i) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(if (i <= lists.ws.size) "${i + 1}" else "+", style = T.mono(look, 15f, p.fg.c(), FontWeight.Bold)) }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                if (onWs != null) item("外", "remove from workspace") { lists.removeFromWorkspace(a.pkg) }
+                item("隠", "hide from drawer") { lists.toggleHidden(a.pkg) }
+                item("情", "app info") {
+                    ctx.startActivity(
+                        android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + a.pkg))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+        }
+    }
 }

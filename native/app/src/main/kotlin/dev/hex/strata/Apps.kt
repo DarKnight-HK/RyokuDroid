@@ -3,6 +3,10 @@ package dev.hex.strata
 import android.content.Context
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -19,6 +23,8 @@ data class App(
     val cls: String,
     val icon: Bitmap, // the system's own shape
     val category: Int,
+    val full: Bitmap? = null, // adaptive layers edge to edge, unmasked: any shape can be cut from it
+    val mono: Bitmap? = null, // Android 13 themed glyph
     val label: String = sysLabel, // the user's rename, if any
 )
 
@@ -55,14 +61,24 @@ object Apps {
             .filter { it.applicationInfo.packageName != app.packageName }
             .distinctBy { it.componentName.packageName }
             .map {
-                App(
-                    it.label.toString(),
-                    it.componentName.packageName,
-                    it.componentName.className,
-                    it.getIcon(0).toBitmap(px, px),
-                    it.applicationInfo.category,
-                )
+                val d = it.getIcon(0)
+                var full: Bitmap? = null
+                var mono: Bitmap? = null
+                if (d is AdaptiveIconDrawable) {
+                    full = layers(px, d.background, d.foreground)
+                    if (Build.VERSION.SDK_INT >= 33) mono = d.monochrome?.let { m -> layers(px, m) }
+                }
+                App(it.label.toString(), it.componentName.packageName, it.componentName.className, d.toBitmap(px, px), it.applicationInfo.category, full = full, mono = mono)
             }
+    }
+
+    /** An adaptive icon's layers are 1.5× the visible icon, centred: draw them edge to edge. */
+    private fun layers(size: Int, vararg ls: Drawable?): Bitmap {
+        val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val pad = size / 4
+        for (l in ls) { if (l == null) continue; l.setBounds(-pad, -pad, size + pad, size + pad); l.draw(c) }
+        return b
     }
 
     /** With the user's renames, A–Z by what is shown. */
