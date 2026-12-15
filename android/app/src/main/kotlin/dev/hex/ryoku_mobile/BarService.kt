@@ -182,6 +182,11 @@ class BarService : AccessibilityService() {
             val st = getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(id)?.state
             val app = application as RyokuApp
             if (st == android.view.Display.STATE_OFF || st == android.view.Display.STATE_DOZE) {
+                // the proximity sensor (a call, a voice note at the ear) blanks the
+                // panel but leaves the phone awake: that is not a lock
+                if (getSystemService(android.os.PowerManager::class.java).isInteractive) return
+            }
+            if (st == android.view.Display.STATE_OFF || st == android.view.Display.STATE_DOZE) {
                 closeCc()
                 if (app.lockOn) app.showLock()
             } else if (st == android.view.Display.STATE_ON && LockOverlay.showing) {
@@ -229,7 +234,9 @@ class BarService : AccessibilityService() {
         // Just woken or unlocked (fingerprint, face, PIN): the keyguard's own
         // full-height window fades out over ~1 s and looks exactly like a
         // pulled shade. No finger pulled anything then: leave it alone.
-        val justUnlocked = System.currentTimeMillis() - lockedAt < 1500
+        val km = getSystemService(android.app.KeyguardManager::class.java)
+        if (km.isKeyguardLocked) lockedAt = System.currentTimeMillis()
+        val justUnlocked = System.currentTimeMillis() - lockedAt < UNLOCK_GRACE
         if (!justUnlocked && e.packageName == "com.android.systemui" && shadeOpen()) {
             // the stock shade got pulled from the very top edge: swap in ours,
             // unless the user asked for the system shade from the control center
@@ -241,8 +248,15 @@ class BarService : AccessibilityService() {
                 // it to the shade so a back can collapse it, then take it back
                 cc.focus(this, false)
                 collapseShade(0) // first, while the shade still has focus
+                // Only a finger on the top edge opens ours. Where our bar is up it
+                // sees that finger land; anything else that grows a tall SystemUI
+                // window (volume, the keyguard fading out) is put away, nothing more.
+                val reached = bar?.visibility != View.VISIBLE ||
+                    System.currentTimeMillis() - topTouchAt < 1500
                 val home = MainActivity.front
-                if (home != null && !cc.showing && !LockOverlay.showing) {
+                if (!reached || LockOverlay.showing) {
+                    if (cc.showing) takeFocus(0)
+                } else if (home != null && !cc.showing) {
                     // Ryoku's home draws its own panel (it may already be
                     // following the finger): a second one on top would make two
                     home.pullCc()
@@ -285,12 +299,17 @@ class BarService : AccessibilityService() {
 
     /** The shade itself holds input focus, so a back press goes to it and nowhere else. */
     private fun shadeFocused(): Boolean = try {
-        val full = resources.displayMetrics.heightPixels * 0.6
-        windows.any { w ->
-            w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && w.isFocused &&
-                w.getBoundsInScreen(rect).let { rect.height() > full }
-        }
+        windows.any { w -> w.isFocused && isShade(w) }
     } catch (_: Exception) { false }
+
+    /** The stock shade's window: full width, from the very top, most of the screen tall.
+     *  The volume slider is tall too (more so mid-animation), but narrow. */
+    private fun isShade(w: android.view.accessibility.AccessibilityWindowInfo): Boolean {
+        if (w.type != android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM) return false
+        val screen = getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+        w.getBoundsInScreen(rect)
+        return rect.top <= 0 && rect.width() >= screen.width() * 0.9 && rect.height() > screen.height() * 0.6
+    }
 
     /** Shade expanded = a SystemUI window covering most of the screen. */
     private fun shadeOpen(): Boolean = try {
@@ -299,11 +318,7 @@ class BarService : AccessibilityService() {
             lockedAt = System.currentTimeMillis()
             return false
         }
-        val full = resources.displayMetrics.heightPixels * 0.6
-        windows.any { w ->
-            w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM &&
-                w.getBoundsInScreen(rect).let { rect.height() > full }
-        }
+        windows.any { isShade(it) }
     } catch (_: Exception) { false }
 
     private fun statusBarGone(): Boolean = try {
@@ -318,7 +333,14 @@ class BarService : AccessibilityService() {
     fun update() {
         val b = bar ?: return
         val show = ccOpen || (!fullscreen && fg != packageName)
+        if (b.visibility == (if (show) View.VISIBLE else View.INVISIBLE)) return
         b.visibility = if (show) View.VISIBLE else View.INVISIBLE
+        // hidden must also mean untouchable: an invisible window still takes the
+        // touch, and a pull on it opened our panel over home's own
+        val lp = b.layoutParams as? WindowManager.LayoutParams ?: return
+        lp.flags = if (show) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        try { getSystemService(WindowManager::class.java).updateViewLayout(b, lp) } catch (_: Exception) {}
     }
 
     /** Take on the front app's own top colour, like the stock bar does: one
@@ -387,7 +409,9 @@ class BarService : AccessibilityService() {
     fun openCc(follow: Boolean = false) {
         // never over the keyguard, never in the moment it goes away
         if (getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked) return
-        if (System.currentTimeMillis() - lockedAt < 1500) return
+        if (System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) return
+        // home draws its own panel: a second one on top of it would make two
+        if (MainActivity.front != null) { MainActivity.front?.pullCc(); return }
         val e = (application as RyokuApp).warmCcEngine()
         if (!cc.show(this, e)) return
         ccOver = fg
@@ -440,6 +464,10 @@ class BarService : AccessibilityService() {
         @Volatile var allowShadeUntil = 0L
         /** Last time the keyguard was seen up (or the screen woke, or it was just dismissed). */
         @Volatile var lockedAt = 0L
+        /** Last finger down on our bar: the only thing that may open the panel in an app. */
+        @Volatile var topTouchAt = 0L
+        /** After the keyguard was last seen, its window fades out looking like a shade. */
+        const val UNLOCK_GRACE = 2500L
         var ccOpen = false
             set(v) { field = v; instance?.update() }
     }
@@ -604,10 +632,11 @@ class BarService : AccessibilityService() {
                 // the panel follows the finger from the first pixel, like the stock shade
                 MotionEvent.ACTION_DOWN -> {
                     downY = e.rawY; lastY = e.rawY; fired = false
+                    topTouchAt = System.currentTimeMillis()
                     // touches from waking or unlocking (double-tap to wake, the
                     // keyguard handing over) are not the user reaching for the bar
                     val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
-                    if (locked || System.currentTimeMillis() - lockedAt < 1500) fired = true
+                    if (locked || System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) fired = true
                     vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
                 }
                 MotionEvent.ACTION_MOVE -> {

@@ -27,7 +27,6 @@ class ControlCenterState extends State<ControlCenter> {
   List<Notif> notifs = [];
   Media? media;
   bool dnd = false;
-  bool torch = false;
   double bright = 0.5;
   bool canBright = false;
   bool autoBright = false;
@@ -38,6 +37,7 @@ class ControlCenterState extends State<ControlCenter> {
   /// Called by home when the panel starts opening.
   Future<void> open() async {
     editTiles = false;
+    _resetGesture();
     Native.on('cc', _changed);
     // all at once: the panel is already moving under the finger
     final r = await Future.wait([Store.ccTiles(), Native.notifAccess(), Native.brightness(), Native.states(), Native.cell()]);
@@ -56,6 +56,7 @@ class ControlCenterState extends State<ControlCenter> {
 
   /// Called by home when the panel is fully closed: stop listening, drop art.
   void close() {
+    _resetGesture();
     Native.ccWatch(false);
     _debounce?.cancel();
     if (mounted && (notifs.isNotEmpty || media != null)) {
@@ -102,6 +103,14 @@ class ControlCenterState extends State<ControlCenter> {
   bool _follow = false; // the panel moves with the finger
   bool _listMoving = false; // a list is scrolling this gesture
   VelocityTracker? _vt;
+
+  /// The panel can be taken down natively mid-gesture (an app opening, the
+  /// screen going off): that finger's up never arrives, and a stale pointer
+  /// would make the panel deaf to every swipe after it.
+  void _resetGesture() {
+    _ptr = null;
+    _follow = _listMoving = false;
+  }
 
   void _down(PointerDownEvent e) {
     if (_ptr != null) return; // second finger: ignore
@@ -364,13 +373,15 @@ class ControlCenterState extends State<ControlCenter> {
     final bar = st('bar');
 
     /// Runs an accessibility action, closing the panel first so it isn't in the way.
-    void sys(String a) {
-      if (!bar) {
+    void sys(String a) async {
+      // states may not have arrived yet on a quick tap: only a known-off bar sends
+      // the user to settings; otherwise just try, and fall back if it isn't there
+      if (states.isNotEmpty && !bar) {
         Native.barSettings(); // these need the Ryoku bar service
         return;
       }
       widget.onClose();
-      Native.sys(a);
+      if (!await Native.sys(a)) Native.barSettings();
     }
 
     void flip(String k) => setState(() => states = {...states, k: !st(k)});
@@ -382,10 +393,10 @@ class ControlCenterState extends State<ControlCenter> {
     t(
       '󰛨',
       'torch',
-      on: torch,
+      on: st('torch'),
       tap: () async {
-        final ok = await Native.torch(!torch);
-        if (ok) setState(() => torch = !torch);
+        final on = !st('torch');
+        if (await Native.torch(on)) setState(() => states = {...states, 'torch': on});
       },
     );
     t(

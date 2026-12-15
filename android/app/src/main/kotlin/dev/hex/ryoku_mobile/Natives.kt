@@ -65,6 +65,19 @@ object Natives {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** Start from any context: services and the lock overlay need a new task. */
+    /** Mobile data for the SIM that carries it. The plain "mobile_data" setting is
+     *  stale on dual-SIM phones: the live one is per subscription. */
+    private fun dataOn(a: Context): Boolean = try {
+        val sub = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
+        val tm = a.getSystemService(android.telephony.TelephonyManager::class.java).let {
+            if (sub != android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID) it.createForSubscriptionId(sub) else it
+        }
+        @Suppress("MissingPermission") tm.isDataEnabled
+    } catch (_: Exception) {
+        val sub = android.telephony.SubscriptionManager.getDefaultDataSubscriptionId()
+        Settings.Global.getInt(a.contentResolver, "mobile_data$sub", Settings.Global.getInt(a.contentResolver, "mobile_data", 1)) == 1
+    }
+
     fun start(a: Context, i: Intent, opts: android.os.Bundle? = null) {
         if (a !is Activity) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         a.startActivity(i, opts)
@@ -137,7 +150,8 @@ object Natives {
                     "rotate" to (Settings.System.getInt(cr, Settings.System.ACCELEROMETER_ROTATION, 0) == 1),
                     "night" to (Settings.Secure.getInt(cr, "night_display_activated", 0) == 1),
                     "airplane" to (Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0) == 1),
-                    "data" to (Settings.Global.getInt(cr, "mobile_data", 1) == 1),
+                    "data" to dataOn(a),
+                    "torch" to Torch.on(a),
                     "saver" to pm.isPowerSaveMode,
                     "dark" to (ui.nightMode == android.app.UiModeManager.MODE_NIGHT_YES),
                     "bar" to (BarService.instance != null),

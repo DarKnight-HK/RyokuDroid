@@ -54,14 +54,7 @@ object CcNatives {
             "notifClear" -> { NotifService.dismissAll(); result.success(true) }
             "media" -> { NotifService.mediaAction(call.argument<String>("a")!!); result.success(true) }
             "dnd" -> { NotifService.dnd(call.argument<Boolean>("on") == true); result.success(true) }
-            "torch" -> {
-                val cm = c.getSystemService(android.hardware.camera2.CameraManager::class.java)
-                val id = cm.cameraIdList.firstOrNull {
-                    cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                }
-                try { if (id != null) cm.setTorchMode(id, call.argument<Boolean>("on") == true) } catch (_: Exception) {}
-                result.success(id != null)
-            }
+            "torch" -> result.success(Torch.set(c, call.argument<Boolean>("on") == true))
             "brightness" -> {
                 val cr = c.contentResolver
                 val auto = call.argument<Boolean>("auto")
@@ -105,5 +98,44 @@ object CcNatives {
             else -> return false
         }
         return true
+    }
+}
+
+/**
+ * The torch as the camera service reports it. The home panel and the panel over
+ * apps run in separate engines, and the torch can also be switched elsewhere:
+ * neither may keep its own idea of whether it is on.
+ */
+object Torch {
+    private var id: String? = null
+    @Volatile private var lit = false
+    private var watching = false
+
+    private fun init(c: Context): String? {
+        if (watching) return id
+        val cm = c.getSystemService(android.hardware.camera2.CameraManager::class.java)
+        id = try {
+            cm.cameraIdList.firstOrNull {
+                cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        } catch (_: Exception) { null }
+        cm.registerTorchCallback(object : android.hardware.camera2.CameraManager.TorchCallback() {
+            override fun onTorchModeChanged(cam: String, enabled: Boolean) { if (cam == id) lit = enabled }
+            override fun onTorchModeUnavailable(cam: String) { if (cam == id) lit = false }
+        }, Natives.main)
+        watching = true
+        return id
+    }
+
+    /** Registering reports the current state at once, on the main thread. */
+    fun on(c: Context): Boolean { init(c.applicationContext); return lit }
+
+    fun set(c: Context, on: Boolean): Boolean {
+        val i = init(c.applicationContext) ?: return false
+        return try {
+            c.getSystemService(android.hardware.camera2.CameraManager::class.java).setTorchMode(i, on)
+            lit = on
+            true
+        } catch (_: Exception) { false }
     }
 }

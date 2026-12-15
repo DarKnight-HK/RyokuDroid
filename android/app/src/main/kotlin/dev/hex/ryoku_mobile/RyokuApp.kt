@@ -30,6 +30,7 @@ class RyokuApp : Application() {
             addDataScheme("package")
         })
         restoreLock()
+        Torch.on(this) // start watching now: the first callback lands a moment later
     }
 
     /** Re-arm from the persisted Flutter prefs (key flutter.cfg). */
@@ -86,9 +87,14 @@ class RyokuApp : Application() {
         // one channel for the lock engine whichever host shows it (overlay or activity)
         lockChannel = MethodChannel(engine.dartExecutor.binaryMessenger, "ryoku/native").apply {
             setMethodCallHandler { call, result ->
+                // Locked, the lock engine is a stranger's screen: it gets an allowlist,
+                // enforced here and not left to the Dart side to remember.
+                if (lockedNow() && !lockMayCall(call)) return@setMethodCallHandler result.error("locked", call.method, null)
                 if (Natives.handle(lockActivity ?: this@RyokuApp, call, result)) return@setMethodCallHandler
-                if (call.method in LOCK_NOTIF && CcNatives.handle(this@RyokuApp, this, call, result)) return@setMethodCallHandler
+                if (call.method in LOCK_CC && CcNatives.handle(this@RyokuApp, this, call, result)) return@setMethodCallHandler
                 when (call.method) {
+                    // the engine finished starting: was it raised before it could hear "shown"?
+                    "lockReady" -> result.success(LockOverlay.showing || lockActivity != null)
                     // a notification tapped on the lock: unlock first, then open it
                     "unlockOpen" -> {
                         LockOverlay.pendingOpen = call.argument<String>("key")
@@ -104,6 +110,32 @@ class RyokuApp : Application() {
             }
         }
         return engine
+    }
+
+    private fun lockedNow() =
+        getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked || LockOverlay.showing
+
+    /**
+     * What the lock screen (and its quick panel) may do before the owner has
+     * unlocked: read the clock, battery, signal and (privacy-filtered)
+     * notifications, and flip the torch, rotation, night light, do not disturb
+     * and brightness. Nothing that opens a screen, starts an app, changes the
+     * network (a thief switching off data or turning on airplane mode takes the
+     * phone off Find My Device) or acts on a notification.
+     */
+    private fun lockMayCall(call: io.flutter.plugin.common.MethodCall): Boolean = when (call.method) {
+        "battery", "net", "cell", "nextAlarm", "gestureExclude", "wallsDir", "states",
+        "notifAccess", "notifs", "unlock", "unlockOpen", "lockReady",
+        "torch", "rotate", "dnd" -> true
+        // night light without the secure-settings grant would fall back to the stock tile
+        "night" -> checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        // reading is fine; writing only if already allowed (else it opens a settings screen)
+        "brightness" -> (call.argument<Any>("v") == null && call.argument<Any>("auto") == null) ||
+            android.provider.Settings.System.canWrite(this)
+        // the only accessibility action allowed is putting the screen to sleep
+        "sys" -> call.argument<String>("a") == "lock"
+        else -> false
     }
 
     /** Engine for the control center pulled down over other apps. */
@@ -145,8 +177,8 @@ class RyokuApp : Application() {
         const val LOCK = "lock"; const val CC = "cc"
         var lockChannel: MethodChannel? = null
         var ccChannel: MethodChannel? = null
-        /** Read-only notification calls the lock may make. */
-        private val LOCK_NOTIF = setOf("notifs", "notifAccess")
+        /** Control-center calls the lock engine is routed to (still gated by [lockMayCall]). */
+        private val LOCK_CC = setOf("notifs", "notifAccess", "torch", "dnd", "brightness")
         private val LEAVES = setOf("launch", "info", "panel", "notifOpen", "notifSettings", "requestNotifAccess", "shade", "sys", "barSettings")
         var lockActivity: LockActivity? = null
         fun lockEngine(): FlutterEngine? = FlutterEngineCache.getInstance().get(LOCK)

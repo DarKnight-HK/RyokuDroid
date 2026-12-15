@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'canvas.dart';
 import 'edit.dart';
 import 'faces.dart';
+import 'lock_panel.dart';
 import 'native.dart';
 import 'settings.dart';
 import 'theme.dart';
@@ -21,11 +22,15 @@ class LockScreen extends StatefulWidget {
   State<LockScreen> createState() => _LockScreenState();
 }
 
-class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+class _LockScreenState extends State<LockScreen> with TickerProviderStateMixin, WidgetsBindingObserver {
   final cell = ValueNotifier<(List<Sim>, List<String>)>((const [], const []));
   final net = ValueNotifier<(String, int)>(('none', 0));
   bool live = false; // nothing decoded until the lock is actually raised
   late final AnimationController drag = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  /// The quick panel pulled down from the top edge (torch, rotate, …).
+  late final AnimationController pull = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
+  final _panel = GlobalKey<LockPanelState>();
+  bool _pulling = false; // this drag started on the top edge
   bool _tip = false; // the editor's how-to line, shown the first few times
 
   @override
@@ -43,20 +48,30 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     }
     WidgetsBinding.instance.addObserver(this);
     Native.on('shown', _shown);
-    Native.on('reset', () => springTo(drag, 0));
+    Native.on('reset', () {
+      springTo(drag, 0);
+      pull.value = 0;
+    });
     Native.on('wake', _refresh);
+    // the first raise after a fresh start can beat this engine to its feet,
+    // and its "shown" is then lost: ask once
+    Native.lockReady().then((up) {
+      if (up && !live) _shown();
+    });
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     drag.dispose();
+    pull.dispose();
     canvas.dispose();
     super.dispose();
   }
 
   Future<void> _shown() async {
     drag.value = 0;
+    pull.value = 0; // never left open for the next person to pick the phone up
     await Store.load();
     if (mounted) setState(() => live = true); // pick up edits made in the home engine
     Clock.start();
@@ -224,10 +239,72 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
     // Hidden: stop the tickers but keep the drawn scene and its decoded images,
     // so the next wake shows the lock on the very first frame.
     if (s == AppLifecycleState.paused || s == AppLifecycleState.hidden) {
+      pull.value = 0;
       Clock.stop();
       Parallax.stop();
     }
   }
+
+  double get _panelH => 260;
+
+  void _pullBy(double dy) {
+    if (pull.value == 0 && dy > 0) {
+      HapticFeedback.lightImpact();
+      _panel.currentState?.open();
+    }
+    pull.value = (pull.value + dy / _panelH).clamp(0.0, 1.0);
+  }
+
+  void _pullEnd(double v) {
+    _pulling = false;
+    if (v > 300 || (v >= -300 && pull.value > 0.4)) {
+      springTo(pull, 1, velocity: v / _panelH);
+    } else {
+      springTo(pull, 0, velocity: v / _panelH);
+    }
+  }
+
+  /// The quick panel over the lock: a dim backdrop that closes it on a tap,
+  /// the panel sliding down from the top.
+  Widget _withPanel(BuildContext context, Pal p, Widget scene) => Stack(
+    children: [
+      Positioned.fill(child: scene),
+      // a Positioned must sit right in the Stack: the builder goes inside it
+      Positioned.fill(
+        child: AnimatedBuilder(
+          animation: pull,
+          builder: (context, child) => pull.value == 0
+              ? const SizedBox.shrink()
+              : GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => springTo(pull, 0),
+                  onVerticalDragUpdate: (d) => _pullBy(d.delta.dy),
+                  onVerticalDragEnd: (d) => _pullEnd(d.primaryVelocity ?? 0),
+                  child: ColoredBox(color: Colors.black.withValues(alpha: 0.35 * pull.value)),
+                ),
+        ),
+      ),
+      Positioned(
+        left: 0,
+        right: 0,
+        top: 0,
+        child: AnimatedBuilder(
+          animation: pull,
+          // kept built (offstage when shut) so open() always finds its state
+          builder: (context, child) => Offstage(
+            offstage: pull.value == 0,
+            child: FractionalTranslation(translation: Offset(0, pull.value - 1), child: child),
+          ),
+          child: LockPanel(
+            key: _panel,
+            onClose: () => springTo(pull, 0),
+            onDrag: _pullBy,
+            onDragEnd: _pullEnd,
+          ),
+        ),
+      ),
+    ],
+  );
 
   void _release(double velocity, double height) {
     final v = -velocity / (height * 0.5);
@@ -308,7 +385,8 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                   dateLum: id == 'clock' ? clockLum.date : null,
                 ),
               );
-              return _scene(context, cfg, p, size, pad, w, clockBehind, fade, clockTop, clockH, before, after, item);
+              final scene = _scene(context, cfg, p, size, pad, w, clockBehind, fade, clockTop, clockH, before, after, item);
+              return widget.editing ? scene : _withPanel(context, p, scene);
             },
           ),
         ),
@@ -373,10 +451,18 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
         }
         if (cfg.tapLock && _taps.tap(d.globalPosition)) Native.sys('lock');
       },
+      onVerticalDragStart: widget.editing
+          ? null
+          // from the top edge: the quick panel, not the unlock
+          : (d) => _pulling = d.globalPosition.dy < safeTop(context) + 48,
       onVerticalDragUpdate: widget.editing
           ? null
-          : (d) => drag.value = (drag.value - d.delta.dy / (size.height * 0.5)).clamp(0, 1),
-      onVerticalDragEnd: widget.editing ? null : (d) => _release(d.primaryVelocity ?? 0, size.height),
+          : (d) => _pulling
+              ? _pullBy(d.delta.dy)
+              : drag.value = (drag.value - d.delta.dy / (size.height * 0.5)).clamp(0, 1),
+      onVerticalDragEnd: widget.editing
+          ? null
+          : (d) => _pulling ? _pullEnd(d.primaryVelocity ?? 0) : _release(d.primaryVelocity ?? 0, size.height),
       child: Stack(
         children: [
           Positioned.fill(
