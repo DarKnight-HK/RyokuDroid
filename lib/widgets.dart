@@ -1575,7 +1575,13 @@ class TapCounter {
 /// instead of a fixed-length curve that ignores it.
 TickerFuture springTo(AnimationController c, double target, {double velocity = 0}) {
   const spring = SpringDescription(mass: 1, stiffness: 520, damping: 2 * 1.0 * 22.8); // ratio 1, ~sqrt(520)
-  return c.animateWith(SpringSimulation(spring, c.value, target, velocity)..tolerance = const Tolerance(distance: 0.001, velocity: 0.01));
+  final f = c.animateWith(SpringSimulation(spring, c.value, target, velocity)..tolerance = const Tolerance(distance: 0.001, velocity: 0.01));
+  // the spring settles within its tolerance, not on the target: land exactly,
+  // or a "closed" panel rests at 0.0004 and its full-screen layer keeps eating taps
+  f.then((_) {
+    if (!c.isAnimating) c.value = target;
+  }, onError: (_) {});
+  return f;
 }
 
 

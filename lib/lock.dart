@@ -30,6 +30,7 @@ class _LockScreenState extends State<LockScreen> with TickerProviderStateMixin, 
   /// The quick panel pulled down from the top edge (torch, rotate, …).
   late final AnimationController pull = AnimationController(vsync: this, duration: const Duration(milliseconds: 220));
   final _panel = GlobalKey<LockPanelState>();
+  bool _awake = true; // screen on, as far as this engine was told
   bool _pulling = false; // this drag started on the top edge
   bool _tip = false; // the editor's how-to line, shown the first few times
 
@@ -53,11 +54,21 @@ class _LockScreenState extends State<LockScreen> with TickerProviderStateMixin, 
       pull.value = 0;
     });
     Native.on('wake', () {
+      _awake = true;
       pull.value = 0; // belt and braces: never wake to an open panel
+      Clock.start();
+      Parallax.start();
       _refresh();
     });
-    // screen off while the lock was already up: shut the quick panel
-    Native.on('sleep', () => pull.value = 0);
+    // Screen off with the lock up. The lock is raised at screen off and stays
+    // up, never hidden, so its lifecycle never pauses: without this the
+    // accelerometer (parallax, ~50 Hz) and the clock ran all night.
+    Native.on('sleep', () {
+      _awake = false;
+      pull.value = 0;
+      Clock.stop();
+      Parallax.stop();
+    });
     // the first raise after a fresh start can beat this engine to its feet,
     // and its "shown" is then lost: ask once
     Native.lockReady().then((up) {
@@ -79,6 +90,8 @@ class _LockScreenState extends State<LockScreen> with TickerProviderStateMixin, 
     pull.value = 0; // never left open for the next person to pick the phone up
     await Store.load();
     if (mounted) setState(() => live = true); // pick up edits made in the home engine
+    // raised at screen off ("sleep" lands during the load above): "wake" starts these
+    if (!_awake) return;
     Clock.start();
     Parallax.start();
     _refresh();

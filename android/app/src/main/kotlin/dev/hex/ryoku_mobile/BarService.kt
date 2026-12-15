@@ -37,6 +37,7 @@ class BarService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var fg = "" // package in front
     private var fullscreen = false
+    private var lastScreen = "" // app/activity last sampled for the bar colour
 
     private val tick = object : Runnable {
         override fun run() {
@@ -276,7 +277,13 @@ class BarService : AccessibilityService() {
         // something opened an app (a notification action, a tile): never leave it hidden under us
         if (cc.showing && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             pkg != ccOver && pkg != packageName && e.packageName == pkg) closeCc()
-        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) retint()
+        // A screenshot is costly (GPU readback, full-screen bitmap): take one only
+        // when the app's own screen changed, not for every keyboard, popup or
+        // dialog that sends a window-state event.
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.packageName == pkg) {
+            val screen = "$pkg/${e.className}"
+            if (screen != lastScreen) { lastScreen = screen; retint() }
+        }
         if (pkg == fg) return
         fg = pkg
         loadPalette() // wallpaper may have changed the colours
