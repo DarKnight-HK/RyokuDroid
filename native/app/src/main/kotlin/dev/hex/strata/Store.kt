@@ -38,6 +38,9 @@ object Store {
         p.edit().putString("cfg", v.toJson().toString()).apply()
     }
 
+    /** Show a value while a slider moves, without writing it: [set] saves on release. */
+    fun preview(c: Cfg) { _cfg.value = c }
+
     /** Change settings in place from UI code. */
     suspend fun update(recolor: Boolean = false, f: (Cfg) -> Cfg) = set(f(_cfg.value), recolor)
 

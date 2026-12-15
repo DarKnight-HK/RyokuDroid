@@ -34,7 +34,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -114,6 +116,22 @@ class Lists {
         return ids.take(5).mapNotNull { byPkg[it] }
     }
 
+    /** Move [pkg] into the dock (list 0) or workspace [list], before [before]. False when the dock is full. */
+    fun place(pkg: String, list: Int, before: String? = null): Boolean {
+        if (list == 0 && pkg !in pinned && pinned.size >= 5) return false
+        val pins = (pinned - pkg).toMutableList()
+        val w = ws.map { (it - pkg).toMutableList() }.toMutableList()
+        while (list > 0 && w.size < list) w.add(mutableListOf())
+        val target = if (list == 0) pins else w[list - 1]
+        val i = before?.let { target.indexOf(it) } ?: -1
+        if (i < 0) target += pkg else target.add(i, pkg)
+        pinned = pins
+        ws = w
+        Store.pins = pinned
+        Store.workspaces = ws
+        return true
+    }
+
     fun addWorkspace() {
         if (ws.size >= 5) return
         ws = ws + listOf(emptyList())
@@ -140,6 +158,11 @@ fun Home(host: HomeHost) {
     val byPkg = remember(apps) { apps.associateBy { it.pkg } }
     val lists = remember { Lists() }
     LaunchedEffect(apps) { lists.defaultPins(apps) }
+    CompositionLocalProvider(LocalLists provides lists) { HomeBody(host, cfg, apps, byPkg, lists) }
+}
+
+@Composable
+private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<String, App>, lists: Lists) {
 
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -170,9 +193,23 @@ fun Home(host: HomeHost) {
         menuFor = a to onWs
     }
 
+    val es = remember { EditState() }
+    val sheets = remember { SheetHost() }
+    fun enterEdit() {
+        if (es.editing) return
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        es.editing = true
+    }
+    fun exitEdit() {
+        es.sel = null
+        es.editing = false
+    }
+
     // home pressed: drawer shut, back to the first page
     HomeKey.handler = {
-        if (menuFor != null) menuFor = null
+        if (sheets.content != null) sheets.close()
+        else if (es.editing) exitEdit()
+        else if (menuFor != null) menuFor = null
         else if (sheet.value > 0) settle(0f)
         else if (pager.currentPage > 0) scope.launch { pager.animateScrollToPage(0) }
     }
@@ -186,20 +223,61 @@ fun Home(host: HomeHost) {
     // the clock as last drawn, px: depth and ink checks use its real box, not a guess
     var clockBox by remember { mutableStateOf<androidx.compose.ui.unit.IntSize?>(null) }
     val p = cfg.pal
+    val editCallbacks = remember(es) {
+        EditCallbacks(
+            ids = { if (pager.currentPage == 0) Store.cfg.value.homeWidgets else emptyList() },
+            fixed = emptySet(),
+            scaleOf = { Store.cfg.value.wScale(it, home = true).toFloat() },
+            stretchOf = { Store.cfg.value.wStretch(it, home = true) },
+            place = { id, at -> scope.launch { Store.set(Store.cfg.value.withPlace(id, at, home = true)) } },
+            scale = { id, v -> scope.launch { Store.set(Store.cfg.value.withStyle(id, "s", v.toDouble(), home = true)) } },
+            stretch = { id, v -> scope.launch { Store.set(Store.cfg.value.withStretch(id, v, home = true)) } },
+            tap = { id ->
+                if (id == "clock") sheets.show { ClockSheet(lock = false, scope) }
+                else sheets.show { WidgetSheet(id, home = true, scope, sheets, onRemove = { removeWidget(scope, id) }) }
+            },
+            remove = { id -> removeWidget(scope, id) },
+            top = 0.06f,
+            bottom = 0.86f,
+        )
+    }
 
     Box(
         Modifier
             .fillMaxSize()
             // taps are only watched, never consumed: a tap detector here would
             // claim the down and starve the drawer swipe
+            // widgets in edit mode: claims only touches that land on one
+            .editGestures(es, editCallbacks, haptic)
+            // taps and long presses are only watched, never consumed: a detector
+            // here would claim the down and starve the drawer swipe
             .pointerInput(cfg.tapLock) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
-                    if (cfg.tapLock && taps.tap(up.position)) host.lock()
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var up: androidx.compose.ui.input.pointer.PointerInputChange? = null
+                    var ended = false
+                    withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        up = waitForUpOrCancellation()
+                        ended = true
+                    }
+                    if (!ended) {
+                        // held still on empty space: edit mode (icons and widgets have their own long press)
+                        val onSomething = es.iconRects.values.any { it.contains(down.position) } ||
+                            es.rects.values.any { it.contains(down.position) }
+                        val moved = currentEvent.changes.any { it.isConsumed || (it.position - down.position).getDistance() > viewConfiguration.touchSlop }
+                        if (!onSomething && !moved && sheet.value == 0f) enterEdit()
+                        return@awaitEachGesture
+                    }
+                    val u = up ?: return@awaitEachGesture
+                    if (es.editing) {
+                        if (!u.isConsumed && es.dragPkg == null) exitEdit()
+                        return@awaitEachGesture
+                    }
+                    if (cfg.tapLock && taps.tap(u.position)) host.lock()
                 }
             }
-            .pointerInput(Unit) {
+            .pointerInput(es.editing) {
+                if (es.editing) return@pointerInput // no drawer while arranging
                 val vt = VelocityTracker()
                 detectVerticalDragGestures(
                     onDragStart = { vt.resetTracking() },
@@ -224,16 +302,17 @@ fun Home(host: HomeHost) {
             drift = {
                 if (pages > 1) -((pager.currentPage + pager.currentPageOffsetFraction) / (pages - 1) - 0.5f) * wPx * 0.05f else 0f
             },
-            middleInFront = clockBuried(cfg, wPx, hPx, d.density, clockBox),
+            // editing: in front, where its frame can be seen and touched
+            middleInFront = es.editing || clockBuried(cfg, wPx, hPx, d.density, clockBox),
             middle = {
-                if ("clock" in cfg.homeWidgets) Placed(cfg, "clock", wPx, hPx, clockBox, { clockBox = it }) {
+                if ("clock" in cfg.homeWidgets) Placed(cfg, "clock", wPx, hPx, es, clockBox, { clockBox = it }) {
                     (1 - sheet.value) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
                 }
             },
         )
 
         // home widgets, first page only, in front of the wallpaper
-        for (id in cfg.homeWidgets) if (id != "clock") Placed(cfg, id, wPx, hPx) {
+        for (id in cfg.homeWidgets) if (id != "clock") Placed(cfg, id, wPx, hPx, es) {
             (1 - sheet.value) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
         }
 
@@ -246,7 +325,11 @@ fun Home(host: HomeHost) {
                 .graphicsLayer { alpha = 1 - sheet.value },
         ) { i ->
             if (i == 0) Spacer(Modifier.fillMaxSize())
-            else Workspace(i, lists.ws[i - 1].mapNotNull { byPkg[it] }, p, ::launch, { menu(it, i) }, if (lists.ws.size > 1 && i == lists.ws.size) ({ lists.removeWorkspace(i) }) else null)
+            else Workspace(
+                i, lists.ws[i - 1].mapNotNull { byPkg[it] }, p, ::launch, { menu(it, i) },
+                if (lists.ws.size > 1 && i == lists.ws.size) ({ lists.removeWorkspace(i) }) else null,
+                es, { pkg -> lists.removeFromWorkspace(pkg) }, { addTo(sheets, apps, lists, i, p) },
+            )
         }
 
         // status bar where the system one used to be
@@ -261,9 +344,20 @@ fun Home(host: HomeHost) {
                 .graphicsLayer { translationY = size.height * 1.3f * sheet.value },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            WorkspaceBar(pages, pager.currentPage, p, lists.ws.size < 5, { scope.launch { pager.animateScrollToPage(it) } }, lists::addWorkspace)
+            WorkspaceBar(pages, pager.currentPage, p, lists.ws.size < 5, { scope.launch { pager.animateScrollToPage(it) } }, lists::addWorkspace, es)
             Spacer(Modifier.height(8.dp))
-            Dock(cfg, lists.pinned.mapNotNull { byPkg[it] }, ::launch, { menu(it) }) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
+            Dock(
+                cfg, lists.pinned.mapNotNull { byPkg[it] }, ::launch, { menu(it) }, es,
+                onUnpin = { lists.togglePin(it) },
+                onAdd = { addTo(sheets, apps, lists, 0, p) },
+                tools = {
+                    EditTool("件", "widgets", p, modifier = Modifier.weight(1f)) {
+                        scope.launch { pager.animateScrollToPage(0) }
+                        sheets.show { WidgetGallery(home = true) { id -> sheets.close(); addWidget(scope, es, id) } }
+                    }
+                    EditTool("完", "done", p, strong = true, modifier = Modifier.weight(1f)) { exitEdit() }
+                },
+            ) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
         }
 
         // the drawer: not composed at all while closed
@@ -311,10 +405,60 @@ fun Home(host: HomeHost) {
 
             }
         }
+        if (es.editing) Guides(es, p)
         menuFor?.let { (a, onWs) ->
             AppMenu(a, onWs, lists, p, { menuFor = null }, host)
         }
+        // the icon being carried, under the finger
+        es.dragPkg?.let { pkg ->
+            byPkg[pkg]?.let { a ->
+                Box(Modifier.graphicsLayer { translationX = es.dragAt.x - 29.dp.toPx(); translationY = es.dragAt.y - 29.dp.toPx(); scaleX = 1.1f; scaleY = 1.1f }) { AppIcon(a, 58.dp) }
+            }
+        }
+        SheetLayer(sheets)
     }
+}
+
+/** Where a carried icon lands, from the boxes the icons and page numbers reported. */
+fun dropIcon(es: EditState, lists: Lists, haptic: androidx.compose.ui.hapticfeedback.HapticFeedback) {
+    val pkg = es.dragPkg ?: return
+    val at = es.dragAt
+    es.dragPkg = null
+    val onIcon = es.iconRects.entries.firstOrNull { (k, r) -> r.contains(at) && !k.endsWith(":$pkg") && k != "dock" }
+    val ok = when {
+        onIcon != null -> {
+            val (list, before) = onIcon.key.split(":", limit = 2)
+            lists.place(pkg, list.toInt(), before)
+        }
+        else -> es.pageRects.entries.firstOrNull { it.value.contains(at) && it.key > 0 }?.let { lists.place(pkg, it.key) }
+            ?: es.iconRects["dock"]?.takeIf { it.contains(at) }?.let { lists.place(pkg, 0) }
+            ?: true
+    }
+    haptic.performHapticFeedback(if (ok) HapticFeedbackType.TextHandleMove else HapticFeedbackType.LongPress)
+}
+
+private fun removeWidget(scope: kotlinx.coroutines.CoroutineScope, id: String) = scope.launch {
+    val c = Store.cfg.value
+    Store.set(c.copy(homeWidgets = c.homeWidgets - id).unplaced(id, home = true))
+}
+
+/** A new widget goes under the lowest one, centred, above the dock, and comes in selected. */
+private fun addWidget(scope: kotlinx.coroutines.CoroutineScope, es: EditState, id: String) = scope.launch {
+    val c = Store.cfg.value
+    val h = es.rects.values.maxOfOrNull { it.bottom } ?: 0f
+    var y = 0.25
+    val total = android.content.res.Resources.getSystem().displayMetrics.heightPixels.toDouble()
+    if (h > 0) y = maxOf(y, h / total + 0.025)
+    if (y > 0.6) y = 0.4
+    Store.set(c.copy(homeWidgets = c.homeWidgets + id).withPlace(id, dev.hex.strata.Frac(0.5, y), home = true))
+    es.sel = id
+}
+
+/** Pick an app that is on no page yet and put it on [list]. */
+private fun addTo(sheets: SheetHost, apps: List<App>, lists: Lists, list: Int, p: Pal) {
+    val taken = lists.pinned.toSet() + lists.ws.flatten()
+    val free = apps.filter { it.pkg !in lists.hidden && it.pkg !in taken }
+    sheets.show { AppPicker(free, p) { a -> sheets.close(); lists.place(a.pkg, list) } }
 }
 
 /** Set by the activity: the home key pressed while home is already showing. */
@@ -354,15 +498,16 @@ private fun clockBuried(c: Cfg, wPx: Float, hPx: Float, density: Float, box: and
 @Composable
 private fun Placed(
     cfg: Cfg, id: String, wPx: Float, hPx: Float,
+    es: EditState,
     box: androidx.compose.ui.unit.IntSize? = null,
     onBox: (androidx.compose.ui.unit.IntSize) -> Unit = {},
     alpha: () -> Float,
 ) {
-    val at = cfg.placeOf(id, home = true) ?: dev.hex.strata.Frac(0.5, 0.3)
+    val at = es.live[id] ?: cfg.placeOf(id, home = true) ?: dev.hex.strata.Frac(0.5, 0.3)
     val screen = Screen(wPx.toDouble(), hPx.toDouble())
     val (face, date) = if (id == "clock") cfg.clockLum(cfg.clockStyle, at.y, (box?.height ?: 360) / hPx.toDouble(), at.x, (box?.width ?: (wPx * 0.7f).toInt()) / wPx.toDouble(), screen) else null to null
     PlacedAt(at, Modifier.graphicsLayer { this.alpha = alpha() }) {
-        Box(Modifier.onSizeChanged { if (it != box) onBox(it) }) { WidgetFace(id, cfg, home = true, lum = if (id == "clock") face else cfg.wallLumAt(at.y, 0.06, at.x, 0.45, screen), dateLum = date) }
+        Box(Modifier.onSizeChanged { if (it != box) onBox(it) }.editFrame(es, id, cfg.pal)) { WidgetFace(id, cfg, home = true, scale = es.liveScale[id], stretch = es.liveStretch[id], lum = if (id == "clock") face else cfg.wallLumAt(at.y, 0.06, at.x, 0.45, screen), dateLum = date) }
     }
 }
 
@@ -408,7 +553,7 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
 
 /** hyprland-style workspace switcher, above the dock. */
 @Composable
-private fun WorkspaceBar(pages: Int, current: Int, p: Pal, canAdd: Boolean, go: (Int) -> Unit, add: () -> Unit) {
+private fun WorkspaceBar(pages: Int, current: Int, p: Pal, canAdd: Boolean, go: (Int) -> Unit, add: () -> Unit, es: EditState) {
     val look = LocalLook.current
     Row(
         Modifier.background(p.bg.c().copy(alpha = 0.38f), RoundedCornerShape(8.dp)).padding(start = 4.dp, top = 3.dp, bottom = 3.dp),
@@ -417,7 +562,10 @@ private fun WorkspaceBar(pages: Int, current: Int, p: Pal, canAdd: Boolean, go: 
         for (i in 0 until pages) {
             val on = i == current
             Box(
-                Modifier.size(if (look.mono) 24.dp else 22.dp, 18.dp).noRippleClick { go(i) },
+                Modifier.size(if (look.mono) 24.dp else 22.dp, 18.dp)
+                    .onGloballyPositioned { es.pageRects[i] = it.boundsInRoot().inflate(8f) }
+                    .graphicsLayer { val over = es.dragPkg != null && i > 0 && es.pageRects[i]?.contains(es.dragAt) == true; scaleX = if (over) 1.5f else 1f; scaleY = scaleX }
+                    .noRippleClick { go(i) },
                 contentAlignment = Alignment.Center,
             ) {
                 if (look.mono) {
@@ -438,20 +586,30 @@ private fun WorkspaceBar(pages: Int, current: Int, p: Pal, canAdd: Boolean, go: 
 }
 
 @Composable
-private fun Dock(cfg: Cfg, pins: List<App>, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, openDrawer: () -> Unit) {
+private fun Dock(
+    cfg: Cfg, pins: List<App>, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, es: EditState,
+    onUnpin: (String) -> Unit, onAdd: () -> Unit, tools: @Composable RowScope.() -> Unit,
+    openDrawer: () -> Unit,
+) {
     val p = cfg.pal
     val look = LocalLook.current
-    Panel(alpha = 0.55f, padding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
+    Panel(Modifier.onGloballyPositioned { es.iconRects["dock"] = it.boundsInRoot() }, alpha = 0.55f, padding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp)) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                for (a in pins) IconCell(a, 48.dp, if (cfg.dockLabels) a.label.lowercase() else null, p, launch, labelSize = 9f, labelColor = p.muted, onMenu = menu)
-                if (pins.isEmpty()) Text(
+                pins.forEachIndexed { k, a ->
+                    EditableIcon(es, 0, k, a, p, { onUnpin(a.pkg) }) {
+                        IconCell(a, 48.dp, if (cfg.dockLabels) a.label.lowercase() else null, p, launch, labelSize = 9f, labelColor = p.muted, onMenu = menu, es = es, list = 0)
+                    }
+                }
+                if (es.editing && pins.size < 5) AddSlot(48.dp, p, onAdd)
+                if (pins.isEmpty() && !es.editing) Text(
                     if (look.mono) "long-press an app → pin to dock" else "Long-press an app to pin it here",
                     style = T.mono(look, 10f, p.muted.c()),
                 )
             }
+            if (es.editing) Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly, content = tools)
             // the whole strip is a big tap target for the drawer
-            Box(Modifier.fillMaxWidth().noRippleClick(openDrawer).padding(top = 10.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+            else Box(Modifier.fillMaxWidth().noRippleClick(openDrawer).padding(top = 10.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
                 if (look.kanji) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("起動", style = T.jp(11f, p.primary.c()))
                     Spacer(Modifier.width(8.dp))
@@ -463,7 +621,10 @@ private fun Dock(cfg: Cfg, pins: List<App>, launch: (App, Rect?) -> Unit, menu: 
 }
 
 @Composable
-private fun Workspace(i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, remove: (() -> Unit)?) {
+private fun Workspace(
+    i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, remove: (() -> Unit)?,
+    es: EditState, onRemoveApp: (String) -> Unit, onAdd: () -> Unit,
+) {
     val look = LocalLook.current
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -479,7 +640,8 @@ private fun Workspace(i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> U
             if (list.isEmpty() && remove != null) Text("[remove]", style = T.mono(look, 11f, p.muted.c()), modifier = Modifier.noRippleClick(remove))
         }
         Spacer(Modifier.height(14.dp))
-        if (list.isEmpty()) {
+        if (list.isEmpty() && es.editing) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AddSlot(64.dp, p, onAdd) }
+        else if (list.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Panel(alpha = 0.5f, padding = PaddingValues(16.dp)) {
                     Text("empty workspace\nlong-press any app → send to ${kanjiNum[i]}", style = T.mono(look, 11f, p.muted.c()), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -487,9 +649,15 @@ private fun Workspace(i: Int, list: List<App>, p: Pal, launch: (App, Rect?) -> U
             }
         } else Panel(alpha = 0.45f, padding = PaddingValues(6.dp)) {
             LazyVerticalGrid(GridCells.Fixed(4), userScrollEnabled = false) {
-                items(list, key = { it.pkg }) { a ->
-                    IconCell(a, 48.dp, a.label, p, launch, Modifier.padding(vertical = 8.dp), onMenu = menu)
+                items(list.size, key = { list[it].pkg }) { k ->
+                    val a = list[k]
+                    Box(contentAlignment = Alignment.Center) {
+                        EditableIcon(es, i, k, a, p, { onRemoveApp(a.pkg) }) {
+                            IconCell(a, 48.dp, a.label, p, launch, Modifier.padding(vertical = 8.dp), onMenu = menu, es = es, list = i)
+                        }
+                    }
                 }
+                if (es.editing && list.size < 16) item { Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) { AddSlot(48.dp, p, onAdd) } }
             }
         }
     }
@@ -507,13 +675,31 @@ private fun IconCell(
     labelSize: Float = 10.5f,
     labelColor: Int = p.fg,
     onMenu: ((App) -> Unit)? = null,
+    es: EditState? = null,
+    list: Int = -1,
 ) {
     var bounds by remember { mutableStateOf<Rect?>(null) }
+    val haptic = LocalHapticFeedback.current
+    val lists = LocalLists.current
     Column(
         modifier
-            .onGloballyPositioned { bounds = it.boundsInWindow() }
+            .onGloballyPositioned {
+                bounds = it.boundsInWindow()
+                if (es != null && list >= 0) es.iconRects["$list:${a.pkg}"] = it.boundsInRoot()
+            }
+            .then(
+                // editing: hold and carry it to another spot, page or the dock
+                if (es?.editing == true && lists != null) Modifier.pointerInput(a.pkg) {
+                    detectDragGestures(
+                        onDragStart = { o -> es.dragPkg = a.pkg; es.dragAt = (es.iconRects["$list:${a.pkg}"]?.topLeft ?: androidx.compose.ui.geometry.Offset.Zero) + o; haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
+                        onDragEnd = { dropIcon(es, lists, haptic) },
+                        onDragCancel = { es.dragPkg = null },
+                    ) { ch, delta -> ch.consume(); es.dragAt += delta }
+                } else Modifier,
+            )
+            .graphicsLayer { alpha = if (es?.dragPkg == a.pkg) 0.25f else 1f }
             .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onLongClick = onMenu?.let { { it(a) } }, onClick = { launch(a, bounds) }),
+            .combinedClickable(enabled = es?.editing != true, interactionSource = remember { MutableInteractionSource() }, indication = null, onLongClick = onMenu?.let { { it(a) } }, onClick = { launch(a, bounds) }),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         AppIcon(a, size)
@@ -585,4 +771,16 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
             }
         }
     }
+}
+
+/** The lists, for icons deep in the tree that can be carried while editing. */
+val LocalLists = androidx.compose.runtime.staticCompositionLocalOf<Lists?> { null }
+
+/** In edit mode an icon jiggles and shows "−"; otherwise it is just itself. */
+@Composable
+private fun EditableIcon(es: EditState, list: Int, index: Int, a: App, p: Pal, onRemove: () -> Unit, content: @Composable () -> Unit) {
+    if (!es.editing) { content(); return }
+    // icons dropped onto another shrink it a little, to show where it will land
+    val over = es.dragPkg != null && es.dragPkg != a.pkg && es.iconRects["$list:${a.pkg}"]?.contains(es.dragAt) == true
+    Box(Modifier.graphicsLayer { scaleX = if (over) 0.82f else 1f; scaleY = scaleX }) { Jiggle(index, p, onRemove, content) }
 }
