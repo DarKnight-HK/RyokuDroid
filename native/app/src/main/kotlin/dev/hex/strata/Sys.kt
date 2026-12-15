@@ -1,0 +1,117 @@
+package dev.hex.strata
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import java.time.LocalDateTime
+
+data class Battery(val level: Int = 0, val charging: Boolean = false)
+
+/** kind: wifi, cell, other, none, air. */
+data class Net(val kind: String = "none", val sims: List<Sim> = emptyList(), val ims: Set<String> = emptySet())
+
+/**
+ * Live phone state, pushed by the system instead of polled. Watching starts
+ * with the first visible window and stops with the last, so nothing runs
+ * while another app is in front.
+ */
+object Sys {
+    private val _battery = MutableStateFlow(Battery())
+    val battery: StateFlow<Battery> = _battery
+    private val _net = MutableStateFlow(Net())
+    val net: StateFlow<Net> = _net
+    private val _now = MutableStateFlow(LocalDateTime.now())
+    /** The time, updated on every minute boundary only. */
+    val now: StateFlow<LocalDateTime> = _now
+
+    private val main = Handler(Looper.getMainLooper())
+    private var users = 0
+    private lateinit var app: Context
+
+    private val tick = object : Runnable {
+        override fun run() {
+            val n = LocalDateTime.now()
+            _now.value = n.withSecond(0).withNano(0)
+            main.postDelayed(this, (60 - n.second) * 1000L - n.nano / 1_000_000 + 5)
+        }
+    }
+
+    private val batteryRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val lvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
+            val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            _battery.value = Battery(lvl * 100 / scale, st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL)
+        }
+    }
+
+    // time zone or clock changed by hand: the minute tick would be off until the next one
+    private val timeRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { main.removeCallbacks(tick); tick.run() }
+    }
+
+    private val netCb = object : ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) = refreshNet()
+        override fun onLost(n: Network) = refreshNet()
+    }
+
+    fun refreshNet() {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val air = Settings.Global.getInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+        val kind = when {
+            caps == null -> if (air) "air" else "none"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+            else -> "other"
+        }
+        val sims = runCatching { Cell.sims(app) }.getOrDefault(emptyList())
+        val ims = runCatching { Cell.imsOf(app) }.getOrDefault(emptySet())
+        _net.value = Net(kind, sims, ims)
+    }
+
+    /** A window that shows state became visible. */
+    fun start(ctx: Context) {
+        app = ctx.applicationContext
+        if (users++ > 0) return
+        main.removeCallbacks(tick)
+        tick.run()
+        app.registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        app.registerReceiver(timeRx, IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        })
+        runCatching { app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCb, main) }
+        main.post { refreshNet() }
+    }
+
+    /** That window went away. */
+    fun stop() {
+        if (users == 0 || --users > 0) return
+        main.removeCallbacks(tick)
+        runCatching { app.unregisterReceiver(batteryRx) }
+        runCatching { app.unregisterReceiver(timeRx) }
+        runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCb) }
+    }
+
+    /** Time as the user set it everywhere (bar, panels): 19:20 or 7:20. */
+    fun hhmm(n: LocalDateTime, hour24: Boolean): String {
+        val mm = n.minute.toString().padStart(2, '0')
+        if (hour24) return n.hour.toString().padStart(2, '0') + ":" + mm
+        val h = n.hour % 12
+        return "${if (h == 0) 12 else h}:$mm"
+    }
+
+    val weekdayEn = listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+    val weekdayJp = listOf("月", "火", "水", "木", "金", "土", "日")
+    val monthsEn = listOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+}

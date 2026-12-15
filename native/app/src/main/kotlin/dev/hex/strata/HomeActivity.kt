@@ -1,34 +1,71 @@
 package dev.hex.strata
 
-import android.content.ComponentName
-import android.content.pm.LauncherApps
+import android.app.ActivityOptions
+import android.content.Intent
 import android.os.Bundle
-import android.os.Process
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.geometry.Rect
 import dev.hex.strata.ui.Home
+import dev.hex.strata.ui.HomeHost
+import dev.hex.strata.ui.HomeKey
 import dev.hex.strata.ui.StrataTheme
 
-class HomeActivity : ComponentActivity() {
+class HomeActivity : ComponentActivity(), HomeHost {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent {
-            StrataTheme {
-            Home(
-                load = { loadApps(this) },
-                open = { app, bounds ->
-                    getSystemService(LauncherApps::class.java).startMainActivity(
-                        ComponentName(app.pkg, app.cls), Process.myUserHandle(), bounds, null,
-                    )
-                },
-            )
-            }
+        window.isNavigationBarContrastEnforced = false
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         }
+        // ryoku draws its own status bar; gesture navigation stays live
+        window.insetsController?.let {
+            it.hide(WindowInsets.Type.statusBars())
+            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+        // back on home goes nowhere: it closes what is open
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = HomeKey.handler()
+        })
+        setContent { StrataTheme { Home(this) } }
     }
 
-    // home pressed while already home: nothing to go back from
-    @Deprecated("launcher")
-    override fun onBackPressed() {}
+    // home pressed while home is in front
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (Intent.ACTION_MAIN == intent.action) HomeKey.handler()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Sys.start(this)
+        Parallax.start(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Sys.stop()
+        Parallax.stop() // no sensor, no timers while another app is up
+    }
+
+    /** The system's own app-open motion: the window grows out of the tapped icon. */
+    override fun launch(app: App, from: Rect?) {
+        val i = packageManager.getLaunchIntentForPackage(app.pkg) ?: return
+        val opts = from?.let {
+            ActivityOptions.makeClipRevealAnimation(
+                window.decorView, it.left.toInt(), it.top.toInt(),
+                it.width.toInt().coerceAtLeast(1), it.height.toInt().coerceAtLeast(1),
+            ).toBundle()
+        }
+        startActivity(i, opts)
+    }
+
+    /** Needs the bar's accessibility service, which arrives with the bar port. */
+    override fun lock() {}
 }
