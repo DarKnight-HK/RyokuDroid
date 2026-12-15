@@ -101,6 +101,58 @@ object Store {
         }
     }
 
+    /**
+     * Subject coverage on the 40×10 grid (+ aspect), so the clock can tell
+     * whether one of its digits would be buried. Measured once per cutout,
+     * the bundled one included, then saved.
+     */
+    suspend fun migrateDepth() {
+        val c = _cfg.value
+        if (c.subjectRows.size == 401) return
+        val g = withContext(Dispatchers.IO) {
+            runCatching {
+                val o = BitmapFactory.Options().apply { inSampleSize = 4 }
+                val b = when {
+                    c.subject != null && File(c.subject).exists() -> BitmapFactory.decodeFile(c.subject, o)
+                    c.bundled -> app.assets.open("wall/subject.png").use { BitmapFactory.decodeStream(it, null, o) }
+                    else -> null
+                } ?: return@runCatching null
+                coverage(b).also { b.recycle() }
+            }.getOrNull()
+        } ?: return
+        if (_cfg.value.subject == c.subject && _cfg.value.wall == c.wall) set(_cfg.value.copy(subjectRows = g))
+    }
+
+    private fun coverage(fg: Bitmap): List<Double> {
+        val rows = 40
+        val cols = 10
+        val out = ArrayList<Double>(rows * cols + 1)
+        val px = IntArray(fg.width)
+        val hit = IntArray(cols)
+        val tot = IntArray(cols)
+        for (r in 0 until rows) {
+            hit.fill(0); tot.fill(0)
+            val y0 = r * fg.height / rows
+            val y1 = maxOf(y0 + 1, (r + 1) * fg.height / rows)
+            var y = y0
+            while (y < y1) {
+                fg.getPixels(px, 0, fg.width, 0, y, fg.width, 1)
+                val step = maxOf(1, fg.width / 120)
+                var x = 0
+                while (x < fg.width) {
+                    val c = (x * cols / fg.width).coerceAtMost(cols - 1)
+                    if ((px[x] ushr 24) > 128) hit[c]++
+                    tot[c]++
+                    x += step
+                }
+                y += maxOf(1, (y1 - y0) / 6)
+            }
+            for (c in 0 until cols) out += if (tot[c] == 0) 0.0 else hit[c].toDouble() / tot[c]
+        }
+        out += fg.width.toDouble() / fg.height // aspect, to map the grid onto the screen
+        return out
+    }
+
     // ---- lists ----
 
     private fun strings(key: String): List<String>? = p.getString(key, null)?.let { raw ->

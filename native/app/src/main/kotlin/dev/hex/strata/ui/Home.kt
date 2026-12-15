@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -136,6 +137,8 @@ fun Home(host: HomeHost) {
     }
 
     val taps = remember { TapCounter() }
+    // the clock as last drawn, px: depth and ink checks use its real box, not a guess
+    var clockBox by remember { mutableStateOf<androidx.compose.ui.unit.IntSize?>(null) }
     val p = cfg.pal
 
     Box(
@@ -175,20 +178,18 @@ fun Home(host: HomeHost) {
             drift = {
                 if (pages > 1) -((pager.currentPage + pager.currentPageOffsetFraction) / (pages - 1) - 0.5f) * wPx * 0.05f else 0f
             },
-            middleInFront = clockBuried(cfg, wPx, hPx, d.density),
+            middleInFront = clockBuried(cfg, wPx, hPx, d.density, clockBox),
             middle = {
-                if ("clock" in cfg.homeWidgets) {
-                    val at = cfg.placeOf("clock", home = true)!!
-                    Box(
-                        Modifier.fillMaxSize().graphicsLayer {
-                            alpha = (1 - sheet.value) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
-                        },
-                    ) {
-                        SimpleClock(cfg, Modifier.align(Alignment.TopCenter).offset(y = (at.y * conf.screenHeightDp).dp))
-                    }
+                if ("clock" in cfg.homeWidgets) Placed(cfg, "clock", wPx, hPx, clockBox, { clockBox = it }) {
+                    (1 - sheet.value) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
                 }
             },
         )
+
+        // home widgets, first page only, in front of the wallpaper
+        for (id in cfg.homeWidgets) if (id != "clock") Placed(cfg, id, wPx, hPx) {
+            (1 - sheet.value) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
+        }
 
         // workspaces
         HorizontalPager(
@@ -279,35 +280,33 @@ class TapCounter {
 }
 
 /** The subject would hide the home clock: draw it in front instead. */
-private fun clockBuried(c: Cfg, wPx: Float, hPx: Float, density: Float): Boolean {
+private fun clockBuried(c: Cfg, wPx: Float, hPx: Float, density: Float, box: androidx.compose.ui.unit.IntSize?): Boolean {
     if ("clock" !in c.homeWidgets || c.clockAlwaysBehind(home = true)) return false
     val at = c.placeOf("clock", home = true)!!
     val sc = c.clockSize(home = true)
     return c.clockBuried(
         at.y,
-        dev.hex.strata.clockHeight(c.clockStyle, sc, c.dateFmt) * density / hPx,
+        (box?.height?.toDouble() ?: (dev.hex.strata.clockHeight(c.clockStyle, sc, c.dateFmt) * density)) / hPx,
         x = at.x,
-        w = (0.75 * sc).coerceIn(0.3, 0.95),
+        w = box?.let { it.width / wPx.toDouble() } ?: (0.75 * sc).coerceIn(0.3, 0.95),
         screen = Screen(wPx.toDouble(), hPx.toDouble()),
         dateBelow = c.dateUnder(c.clockStyle),
     )
 }
 
-/** Stand-in until the clock faces are ported: time and date in the mono face. */
+/** A home widget at its spot, fading out as the drawer rises or the pages slide. */
 @Composable
-private fun SimpleClock(cfg: Cfg, modifier: Modifier) {
-    val now by Sys.now.collectAsState()
-    val p = cfg.pal
-    val s = cfg.clockSize(home = true).toFloat()
-    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            Sys.hhmm(now, cfg.hour24),
-            style = T.digits(72f * s, p.fg.c(), FontWeight.Bold).copy(shadow = Shadow(p.primary.c().copy(alpha = 0.5f), blurRadius = 24f)),
-        )
-        Text(
-            "${Sys.weekdayEn[now.dayOfWeek.value - 1]} ${now.dayOfMonth} ${Sys.monthsEn[now.monthValue - 1]}",
-            style = T.eyebrow(LocalLook.current, p.muted.c(), 1.3f * s),
-        )
+private fun Placed(
+    cfg: Cfg, id: String, wPx: Float, hPx: Float,
+    box: androidx.compose.ui.unit.IntSize? = null,
+    onBox: (androidx.compose.ui.unit.IntSize) -> Unit = {},
+    alpha: () -> Float,
+) {
+    val at = cfg.placeOf(id, home = true) ?: dev.hex.strata.Frac(0.5, 0.3)
+    val screen = Screen(wPx.toDouble(), hPx.toDouble())
+    val (face, date) = if (id == "clock") cfg.clockLum(cfg.clockStyle, at.y, (box?.height ?: 360) / hPx.toDouble(), at.x, (box?.width ?: (wPx * 0.7f).toInt()) / wPx.toDouble(), screen) else null to null
+    PlacedAt(at, Modifier.graphicsLayer { this.alpha = alpha() }) {
+        Box(Modifier.onSizeChanged { if (it != box) onBox(it) }) { WidgetFace(id, cfg, home = true, lum = if (id == "clock") face else cfg.wallLumAt(at.y, 0.06, at.x, 0.45, screen), dateLum = date) }
     }
 }
 

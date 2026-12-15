@@ -15,6 +15,8 @@ import dev.hex.strata.ui.Home
 import dev.hex.strata.ui.HomeHost
 import dev.hex.strata.ui.HomeKey
 import dev.hex.strata.ui.StrataTheme
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 class HomeActivity : ComponentActivity(), HomeHost {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,6 +36,8 @@ class HomeActivity : ComponentActivity(), HomeHost {
             override fun handleOnBackPressed() = HomeKey.handler()
         })
         setContent { StrataTheme { Home(this) } }
+        // grids measured once per wallpaper: brightness for ink, coverage for depth
+        lifecycleScope.launch { Store.migrateLum(); Store.migrateDepth() }
     }
 
     // home pressed while home is in front

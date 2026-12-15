@@ -34,6 +34,10 @@ object Sys {
     /** The time, updated on every minute boundary only. */
     val now: StateFlow<LocalDateTime> = _now
 
+    private val _alarm = MutableStateFlow<Long?>(null)
+    /** Next alarm the user set, epoch ms, or null. */
+    val alarm: StateFlow<Long?> = _alarm
+
     private val main = Handler(Looper.getMainLooper())
     private var users = 0
     private lateinit var app: Context
@@ -53,6 +57,14 @@ object Sys {
             val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
             _battery.value = Battery(lvl * 100 / scale, st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL)
         }
+    }
+
+    private val alarmRx = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = readAlarm()
+    }
+
+    private fun readAlarm() {
+        _alarm.value = app.getSystemService(android.app.AlarmManager::class.java).nextAlarmClock?.triggerTime
     }
 
     // time zone or clock changed by hand: the minute tick would be off until the next one
@@ -90,6 +102,8 @@ object Sys {
         app.registerReceiver(timeRx, IntentFilter().apply {
             addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
         })
+        app.registerReceiver(alarmRx, IntentFilter(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED))
+        readAlarm()
         runCatching { app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCb, main) }
         main.post { refreshNet() }
     }
@@ -100,6 +114,7 @@ object Sys {
         main.removeCallbacks(tick)
         runCatching { app.unregisterReceiver(batteryRx) }
         runCatching { app.unregisterReceiver(timeRx) }
+        runCatching { app.unregisterReceiver(alarmRx) }
         runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCb) }
     }
 
@@ -109,6 +124,27 @@ object Sys {
         if (hour24) return n.hour.toString().padStart(2, '0') + ":" + mm
         val h = n.hour % 12
         return "${if (h == 0) 12 else h}:$mm"
+    }
+
+    private val monthsLong = listOf("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+    private val daysLong = listOf("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+    /** WED · 15 DEC */
+    fun dateLine(n: LocalDateTime) =
+        "${weekdayEn[n.dayOfWeek.value - 1]} · ${n.dayOfMonth.toString().padStart(2, '0')} ${monthsEn[n.monthValue - 1]}"
+
+    /** "Wed 15 Dec", the way the classic lock screen writes it above the time. */
+    fun shortDate(n: LocalDateTime): String {
+        fun t(s: String) = s[0] + s.substring(1).lowercase()
+        return "${t(weekdayEn[n.dayOfWeek.value - 1])} ${n.dayOfMonth} ${t(monthsEn[n.monthValue - 1])}"
+    }
+
+    /** The date line in the chosen format. */
+    fun formatDate(n: LocalDateTime, f: DateFmt): String = when (f) {
+        DateFmt.none, DateFmt.short -> dateLine(n)
+        DateFmt.long -> "${daysLong[n.dayOfWeek.value - 1]}, ${n.dayOfMonth} ${monthsLong[n.monthValue - 1]}"
+        DateFmt.numeric -> "${n.dayOfMonth.toString().padStart(2, '0')}.${n.monthValue.toString().padStart(2, '0')}.${n.year}"
+        DateFmt.kanji -> "${n.monthValue}月${n.dayOfMonth}日 ${weekdayJp[n.dayOfWeek.value - 1]}曜日"
     }
 
     val weekdayEn = listOf("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
