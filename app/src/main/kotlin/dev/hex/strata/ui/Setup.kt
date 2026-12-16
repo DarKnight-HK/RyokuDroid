@@ -126,8 +126,8 @@ fun SetupScreen(firstRun: Boolean, close: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().background(p.bg.c()).verticalScroll(rememberScrollState())
-            .statusBarsPadding().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 24.dp),
+        Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().verticalScroll(rememberScrollState())
+            .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 24.dp),
     ) {
         Column(Modifier.padding(horizontal = 8.dp)) {
             Text(if (firstRun) "Welcome to Strata" else "Permissions", style = T.sans(34f, p.fg.c()))

@@ -176,7 +176,8 @@ fun DepthScene(
         val subjFull by rememberImage(if (depth && cfg.depth) subjectSrc(cfg) else null, dw, dh)
         // the cutout trimmed to its subject: transparent margins would still be blended, pixel by pixel, every frame
         val subj by produceState<Trimmed?>(null, subjFull) { value = subjFull?.let { withContext(Dispatchers.Default) { trim(it) } } }
-        val blur by rememberImage(blurSrc(cfg), wPx / 8, hPx / 8)
+        // at the file's own 540px: a 135px texture stretched 8× showed a faint pixel grid through the frost
+        val blur by rememberImage(blurSrc(cfg), wPx / 2, hPx / 2)
         // the backdrop with its tint baked in, once: one small opaque draw per frame instead of a stretched image plus a blended rect
         val bg = cfg.pal.bg
         val veilArt = androidx.compose.runtime.remember(blur, bg) {
@@ -214,7 +215,8 @@ fun DepthScene(
         subj?.let { s -> Canvas(Modifier.fillMaxSize().band().moving(22f)) { coverPart(s, cfg, k) } }
         if (middle != null && middleInFront) Box(Modifier.fillMaxSize().band().moving(-14f)) { middle() }
         // alpha goes into the paint, not a layer: a faded layer would cost a full-screen offscreen pass every frame
-        Canvas(Modifier.fillMaxSize().graphicsLayer { translationX = drift() }) {
+        // a sheet's frost stays put: drifting it with the workspaces bared a black edge as wide as the drift
+        Canvas(Modifier.fillMaxSize().graphicsLayer { translationX = if (sheets != null) 0f else drift() }) {
             val art = veilArt
             if (sheets != null) {
                 if (art == null) return@Canvas

@@ -1,5 +1,7 @@
 package dev.hex.strata.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -135,6 +137,10 @@ object Sw {
             "night" to (Settings.Secure.getInt(cr, "night_display_activated", 0) == 1),
             "airplane" to (Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON, 0) == 1),
             "data" to dataOn(c),
+            // readable without extra permissions; a tile that never lights hides whether the radio is on
+            "wifi" to (Settings.Global.getInt(cr, "wifi_on", 0) > 0),
+            "bt" to (Settings.Global.getInt(cr, Settings.Global.BLUETOOTH_ON, 0) > 0),
+            "location" to runCatching { c.getSystemService(android.location.LocationManager::class.java).isLocationEnabled }.getOrDefault(false),
             "saver" to c.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode,
             "dark" to (c.getSystemService(android.app.UiModeManager::class.java).nightMode == android.app.UiModeManager.MODE_NIGHT_YES),
             "secure" to (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == android.content.pm.PackageManager.PERMISSION_GRANTED),
@@ -260,7 +266,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
     }
     fun open(name: String) { onClose(); Sw.panel(ctx, name) }
 
-    val on = mapOf("data" to st("data"), "airplane" to st("airplane"), "torch" to Torch.lit, "dnd" to dnd, "rotate" to st("rotate"),
+    val on = mapOf("wifi" to (st("wifi") || net.kind == "wifi"), "bt" to st("bt"), "location" to st("location"), "data" to st("data"), "airplane" to st("airplane"), "torch" to Torch.lit, "dnd" to dnd, "rotate" to st("rotate"),
         "night" to st("night"), "saver" to st("saver"), "dark" to st("dark"))
     val tap: Map<String, () -> Unit> = mapOf(
         "wifi" to { open("internet") },
@@ -348,7 +354,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
             }
         }
         Text("EDIT TILES", Modifier.fillMaxWidth().noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); editing = true }
-            .padding(vertical = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.muted.c(), 0.6f))
+            .semantics { role = androidx.compose.ui.semantics.Role.Button }.padding(vertical = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.muted.c(), 0.85f))
         return
     }
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +40,7 @@ object Wall {
     fun init(c: Context) {
         app = c.applicationContext
         _source.value = app.getSharedPreferences("walls", 0).getString("source", null)
+        refreshFrost()
     }
 
     /** Which collection file the current wallpaper came from (the applied copy is resized). */
@@ -148,18 +150,58 @@ object Wall {
         f.absolutePath
     }.getOrDefault(path)
 
-    /** Pre-blurred copy for panel backdrops: down to 1/16, bilinear back up to 540px. */
+    /**
+     * Pre-blurred copy for panel backdrops: down to 135px, a three-pass box blur
+     * (close to a Gaussian), then bilinear up to 540px. Stretching a 34px copy
+     * instead left a crease at every source pixel, a faint grid through the frost.
+     */
     private fun blur(path: String): String? = runCatching {
-        val src = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 8 })
-        val tiny = Bitmap.createScaledBitmap(src, 34, (34f * src.height / src.width).toInt().coerceAtLeast(1), true)
-        val mid = Bitmap.createScaledBitmap(tiny, 135, (135f * src.height / src.width).toInt(), true)
-        val big = Bitmap.createScaledBitmap(mid, 540, (540f * src.height / src.width).toInt(), true)
-        clean("blur-")
-        val out = File(app.filesDir, "blur-${System.currentTimeMillis()}.jpg")
-        out.outputStream().use { big.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-        listOf(src, tiny, mid, big).distinct().forEach { it.recycle() }
+        val src = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 4 })
+        val w = 135
+        val h = (135f * src.height / src.width).toInt().coerceAtLeast(1)
+        val mid = Bitmap.createScaledBitmap(src, w, h, true).copy(Bitmap.Config.ARGB_8888, true)
+        val px = IntArray(w * h).also { mid.getPixels(it, 0, w, 0, 0, w, h) }
+        repeat(3) { boxBlur(px, w, h, 5) }
+        mid.setPixels(px, 0, w, 0, 0, w, h)
+        val big = Bitmap.createScaledBitmap(mid, 540, (540f * h / w).toInt(), true)
+        clean("blur-"); clean("frost-")
+        val out = File(app.filesDir, "frost-${System.currentTimeMillis()}.jpg")
+        out.outputStream().use { big.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        listOf(src, mid, big).distinct().forEach { it.recycle() }
         out.absolutePath
     }.getOrNull()
+
+    /** One horizontal and one vertical running-sum box blur of radius [r], in place; edges clamp. */
+    private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) {
+        val tmp = IntArray(px.size)
+        fun pass(from: IntArray, to: IntArray, len: Int, lines: Int, step: Int, stride: Int) {
+            val n = 2 * r + 1
+            for (l in 0 until lines) {
+                val base = l * stride
+                var sr = 0; var sg = 0; var sb = 0
+                for (i in -r..r) { val c = from[base + i.coerceIn(0, len - 1) * step]; sr += c shr 16 and 255; sg += c shr 8 and 255; sb += c and 255 }
+                for (i in 0 until len) {
+                    to[base + i * step] = (0xFF shl 24) or ((sr / n) shl 16) or ((sg / n) shl 8) or (sb / n)
+                    val a = from[base + (i - r).coerceIn(0, len - 1) * step]
+                    val b = from[base + (i + r + 1).coerceIn(0, len - 1) * step]
+                    sr += (b shr 16 and 255) - (a shr 16 and 255); sg += (b shr 8 and 255) - (a shr 8 and 255); sb += (b and 255) - (a and 255)
+                }
+            }
+        }
+        pass(px, tmp, w, h, 1, w) // rows
+        pass(tmp, px, h, w, w, 1) // columns
+    }
+
+    /** A frost made the old way (named blur-…) is remade once, off the main thread. */
+    private fun refreshFrost() {
+        val c = Store.cfg.value
+        val wall = c.wall ?: return
+        if (c.blur == null || !File(c.blur).name.startsWith("blur-") || !File(wall).exists()) return
+        work.launch(Dispatchers.IO) {
+            val b = blur(wall) ?: return@launch
+            withContext(Dispatchers.Main) { if (Store.cfg.value.wall == wall) Store.set(Store.cfg.value.copy(blur = b)) }
+        }
+    }
 
     /** Older generated files, keeping recent ones an apply still in flight may use. */
     private fun clean(prefix: String) {

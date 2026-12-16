@@ -112,8 +112,8 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
     val s = Ui(p)
 
     Column(
-        Modifier.fillMaxSize().background(p.bg.c()).verticalScroll(rememberScrollState())
-            .statusBarsPadding().navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 30.dp),
+        Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().verticalScroll(rememberScrollState())
+            .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 30.dp),
     ) {
         Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -298,7 +298,14 @@ private fun Look(c: Cfg, s: Ui, host: SettingsHost, put: (Cfg, Boolean) -> Any) 
         s.Action("from file", if (c.bundled) "default wallpaper" else "pick any image") { pickWall.launch(image) }
         if (!c.bundled) s.Action("auto cutout", if (c.subject != null) "subject cut · tap to redo" else "cut the subject out") { scope.launch { Wall.recut() } }
         s.Action("cutout from file", "use your own PNG") { pickSubject.launch(image) }
-        if (!c.bundled) s.Action("reset", "back to the default wallpaper") { scope.launch { Wall.reset() } }
+        if (!c.bundled) {
+            // throws away the framing and the cutout: a second tap confirms, and the ask lapses on its own
+            var armed by remember { mutableStateOf(false) }
+            LaunchedEffect(armed) { if (armed) { kotlinx.coroutines.delay(3000); armed = false } }
+            s.Action("reset", if (armed) "tap again to reset · framing and cutout are lost" else "back to the default wallpaper") {
+                if (armed) { armed = false; scope.launch { Wall.reset() } } else armed = true
+            }
+        }
         s.Toggle("depth effect", "clock between wall and subject", c.depth) { put(c.copy(depth = it), false) }
         s.Slider("parallax", c.parallax, 0.0, 1.0, if (c.parallax == 0.0) "off · sensor idle" else "${(c.parallax * 100).toInt()}%") {
             put(c.copy(parallax = it), false)

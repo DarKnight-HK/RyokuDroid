@@ -383,7 +383,7 @@ private fun KindPick(p: Pal, pick: (SecretKind) -> Unit) {
 private fun Manage(p: Pal, v: dev.hex.strata.VaultCfg, change: () -> Unit, hide: () -> Unit, done: () -> Unit) {
     val s = Ui(p)
     val look = LocalLook.current
-    Column(Modifier.fillMaxSize().background(p.bg.c()).verticalScroll(rememberScrollState()).statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp)) {
         Header(p, "VAULT SETTINGS") { Chip(p, "DONE", done) }
         s.Section("Apps") {
             s.Action("Hide apps", "${Store.hidden.size} hidden from the drawer and search", hide)

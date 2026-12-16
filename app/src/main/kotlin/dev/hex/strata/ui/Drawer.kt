@@ -1,5 +1,10 @@
 package dev.hex.strata.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.size
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -148,7 +153,8 @@ fun Drawer(
     // one list position per category, made up front so the A–Z strip always has one to drive
     val lists = cats.indices.map { rememberLazyListState() }
     val cat = vis.getOrElse(pager.currentPage) { 0 }
-    val searching = q.isNotEmpty()
+    val needle = q.trim().lowercase()
+    val searching = needle.isNotEmpty()
     // parked, not destroyed: each open starts fresh, at the top of All with no search
     LaunchedEffect(open) {
         if (!open) {
@@ -176,7 +182,7 @@ fun Drawer(
         ) {
             Box(Modifier.size(36.dp, 3.dp).background(p.muted.c().copy(alpha = 0.5f)))
             Spacer(Modifier.height(12.dp))
-            if (searching) Row(Modifier.fillMaxWidth()) { Eyebrow("search · $q") }
+            if (searching) Row(Modifier.fillMaxWidth()) { Eyebrow("search · $needle") }
             else if (cfg.drawerTabs) {
                 val chips = rememberLazyListState()
                 LaunchedEffect(pager.currentPage) { chips.animateScrollToItem((pager.currentPage - 1).coerceAtLeast(0)) }
@@ -202,7 +208,7 @@ fun Drawer(
         }
 
         Box(Modifier.weight(1f)) {
-            if (searching) Results(apps, q, p, launch, menu) { a -> openPanel(ctx, a); q = ""; focus.clearFocus() }
+            if (searching) Results(apps, needle, p, launch, menu) { a -> openPanel(ctx, a); q = ""; focus.clearFocus() }
             else HorizontalPager(pager, Modifier.fillMaxSize(), key = { vis[it] }) { k ->
                 val i = vis[k]
                 val list = inCat(i)
@@ -232,10 +238,10 @@ fun Drawer(
             }
         }
         Spacer(Modifier.height(8.dp))
-        Search(q, p, { q = it.trim().lowercase() }) {
-            val best = apps.maxByOrNull { score(it.label, q) }?.takeIf { score(it.label, q) > 0 }
+        Search(q, p, { q = it }) {
+            val best = apps.maxByOrNull { score(it.label, needle) }?.takeIf { score(it.label, needle) > 0 }
             if (best != null) launch(best, null)
-            else actions.firstOrNull { it.first.startsWith(q) }?.let { openPanel(ctx, it.second) }
+            else actions.firstOrNull { it.first.startsWith(needle) }?.let { openPanel(ctx, it.second) }
         }
     }
 }
@@ -380,7 +386,8 @@ private fun LetterStrip(letters: List<String>, scrub: String?, p: Pal, onScrub: 
 @Composable
 private fun Search(q: String, p: Pal, onChange: (String) -> Unit, onGo: () -> Unit) {
     val look = LocalLook.current
-    var text by remember { mutableStateOf("") }
+    // controlled by the drawer's query, so a reset there (closing the drawer) clears the field too
+    val text = q
     Panel(padding = PaddingValues(horizontal = 14.dp, vertical = 2.dp)) {
         Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("›", style = T.mono(look, 20f, p.primary.c(), FontWeight.Bold))
@@ -388,7 +395,7 @@ private fun Search(q: String, p: Pal, onChange: (String) -> Unit, onGo: () -> Un
             Box(Modifier.weight(1f)) {
                 if (text.isEmpty()) Text("apps, wifi, settings…", style = T.mono(look, 14f, p.muted.c().copy(alpha = 0.6f)))
                 BasicTextField(
-                    text, { text = it; onChange(it) },
+                    text, { onChange(it) },
                     singleLine = true,
                     textStyle = T.mono(look, 15f, p.fg.c()),
                     cursorBrush = SolidColor(p.primary.c()),
@@ -397,7 +404,11 @@ private fun Search(q: String, p: Pal, onChange: (String) -> Unit, onGo: () -> Un
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            if (text.isNotEmpty()) Text("✕", style = T.mono(look, 14f, p.muted.c()), modifier = Modifier.noRippleClick { text = ""; onChange("") }.padding(6.dp))
+            if (text.isNotEmpty()) Box(
+                // a full 48dp target, not just the glyph
+                Modifier.size(48.dp).semantics { contentDescription = "Clear search"; role = Role.Button }.noRippleClick { onChange("") },
+                contentAlignment = Alignment.Center,
+            ) { Text("✕", style = T.mono(look, 14f, p.muted.c())) }
             else Mark("検索", p.muted.c(), 12f)
         }
     }
