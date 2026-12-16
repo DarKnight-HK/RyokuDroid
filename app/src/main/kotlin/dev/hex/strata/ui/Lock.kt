@@ -25,6 +25,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shadow
@@ -296,11 +297,14 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                 )
                 SheetLayer(sheets)
             } else {
-                // the quick panel over the lock: a dim backdrop that closes it on a tap
-                if (pull.value > 0f) Box(
+                // the quick panel over the lock: a dim backdrop that closes it on a tap.
+                // Only open/closed is read in composition; the travel itself is read at draw time,
+                // so a pull frame redraws, it doesn't recompose the screen
+                val pulled by remember { derivedStateOf { pull.value > 0f } }
+                if (pulled) Box(
                     Modifier
                         .fillMaxSize()
-                        .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f * pull.value))
+                        .drawBehind { drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f * pull.value)) }
                         .pointerInput(Unit) {
                             val vt = VelocityTracker()
                             detectVerticalDragGestures(
@@ -314,7 +318,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                         }
                         .noRippleClick { spring(pull, 0f) },
                 )
-                if (pull.value > 0f) LockPanel(
+                if (pulled) LockPanel(
                     p,
                     Modifier.align(Alignment.TopCenter).graphicsLayer { translationY = -size.height * (1 - pull.value) },
                     close = { spring(pull, 0f) },

@@ -78,7 +78,14 @@ private enum class Part { Body, Remove, Knob, Left, Right, Bottom }
 
 /** Wraps one placed thing: reports its box, and while editing paints its frame, × and knob. */
 fun Modifier.editFrame(st: EditState, id: String, p: Pal, removable: Boolean = true) =
-    onGloballyPositioned { st.rects[id] = it.boundsInRoot() }
+    onGloballyPositioned {
+        // tilt moves widgets at sensor rate; a box only counts as moved past a pixel,
+        // so the map (and whatever reads it) stays quiet while the phone just wobbles
+        val r = it.boundsInRoot()
+        val o = st.rects[id]
+        if (o == null || kotlin.math.abs(o.left - r.left) > 1f || kotlin.math.abs(o.top - r.top) > 1f ||
+            kotlin.math.abs(o.width - r.width) > 1f || kotlin.math.abs(o.height - r.height) > 1f) st.rects[id] = r
+    }
         .drawWithContent {
             drawContent()
             if (!st.editing) return@drawWithContent
