@@ -5,6 +5,7 @@ import android.provider.Settings
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +29,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shadow
@@ -81,6 +88,8 @@ interface LockHost {
 /** Bump [LockSignal.reset] to put the lock back the way it was raised: shut, unswiped. */
 object LockSignal {
     var reset by mutableIntStateOf(0)
+    /** Screen came on with the lock up: the scene settles in from a slight zoom. */
+    var woke by mutableIntStateOf(0)
 }
 
 /**
@@ -108,6 +117,14 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
     val taps = remember { TapCounter() }
     var tip by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (editing) tip = Store.tip("lockEditor") }
+
+    // wake: the whole scene eases back from a touch of zoom, like a breath
+    val breath = remember { Animatable(1f) }
+    LaunchedEffect(LockSignal.woke) {
+        if (editing || LockSignal.woke == 0) return@LaunchedEffect
+        breath.snapTo(1.06f)
+        breath.animateTo(1f, tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
 
     LaunchedEffect(LockSignal.reset) {
         drag.snapTo(0f)
@@ -213,6 +230,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
         Box(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer { scaleX = breath.value; scaleY = breath.value }
                 .editGestures(es, editCallbacks, haptic)
                 .pointerInput(editing, cfg.tapLock) {
                     awaitEachGesture {
@@ -275,16 +293,21 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                 Modifier.fillMaxSize().graphicsLayer {
                     alpha = fade()
                     translationY = -hPx * 0.12f * drag.value
+                    // going up, the lock's pieces fall back into the glass as they fade
+                    val k = 1f - 0.1f * drag.value
+                    scaleX = k; scaleY = k
                 },
             ) {
                 if (!editing) LockStatus(cfg, screen, Modifier.align(Alignment.TopCenter).height(with(d) { safeTopPx.coerceIn(30 * density, 60 * density).toDp() }))
                 if (!deep || colsBuried) columns()
                 for (id in freeFront) PlacedAt(at(id)!!) { item(id) }
                 if (!clockBehind && "clock" in w) PlacedAt(clockAt) { item("clock") }
-                if (!editing) Shelf(p, host, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if ("hint" in w) 86.dp else 22.dp)) { spring(drag, 1f) }
+                if (!editing) Shelf(p, host, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 92.dp)) { spring(drag, 1f) }
+                if (!editing) Corners(cfg, screen, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp)) { spring(drag, 1f) }
                 if (!editing && "hint" in w) Hint(cfg, screen, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp))
             }
 
+            if (!editing) ChargeBurst(p)
             if (editing) {
                 Guides(es, p)
                 EditorBar(
@@ -571,6 +594,129 @@ private fun Expanded(
     }
 }
 
+/**
+ * Plugged in with the lock up: a ring sweeps round from the bottom to the
+ * battery's level while the number counts up inside it, then it all fades.
+ */
+@Composable
+private fun ChargeBurst(p: Pal) {
+    val bat by Sys.battery.collectAsState()
+    var was by remember { mutableStateOf<Boolean?>(null) }
+    val run = remember { Animatable(0f) }
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(bat.charging) {
+        val before = was
+        was = bat.charging
+        if (before == false && bat.charging) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            run.snapTo(0f)
+            run.animateTo(1f, tween(2600, easing = androidx.compose.animation.core.LinearEasing))
+            run.snapTo(0f)
+        }
+    }
+    if (run.value == 0f) return
+    val t = run.value
+    // 0..0.45 fill, hold, 0.8..1 fade
+    val fill = androidx.compose.animation.core.FastOutSlowInEasing.transform((t / 0.45f).coerceIn(0f, 1f))
+    val alpha = when { t < 0.08f -> t / 0.08f; t > 0.8f -> (1 - t) / 0.2f; else -> 1f }
+    val level = bat.level / 100f
+    val accent = p.primary.c()
+    val look = LocalLook.current
+    Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha }.drawBehind { drawRect(Color.Black.copy(alpha = 0.45f)) }, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.size(220.dp).graphicsLayer { val k = 0.9f + 0.1f * fill; scaleX = k; scaleY = k }) {
+            val sw = 10.dp.toPx()
+            val inset = androidx.compose.ui.geometry.Size(size.width - sw, size.height - sw)
+            val tl = Offset(sw / 2, sw / 2)
+            drawArc(accent.copy(alpha = 0.18f), 0f, 360f, false, tl, inset, style = Stroke(sw))
+            val sweep = 360f * level * fill
+            drawArc(
+                Brush.sweepGradient(listOf(accent.copy(alpha = 0.4f), accent, accent.copy(alpha = 0.4f))),
+                90f, sweep, false, tl, inset, style = Stroke(sw, cap = StrokeCap.Round),
+            )
+            // bubbles rising inside the ring
+            for (i in 0 until 7) {
+                val ph = (t * 2.2f + i * 0.143f) % 1f
+                val x = size.width * (0.3f + 0.4f * ((i * 37) % 10) / 10f)
+                drawCircle(accent.copy(alpha = 0.5f * (1 - ph)), (3 + i % 3).dp.toPx(), Offset(x, size.height * (0.8f - 0.55f * ph)))
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("${(bat.level * fill).toInt()}%", style = T.digits(46f, p.fg.c(), FontWeight.Bold))
+            Text(T.k(look, "充電 · CHARGING", "CHARGING"), style = T.eyebrow(look, p.fg.c().copy(alpha = 0.7f)))
+        }
+    }
+}
+
+/** The torch's camera id and its live state, kept in step with the system. */
+@Composable
+private fun rememberTorch(): Triple<String?, Boolean, (Boolean) -> Unit> {
+    val ctx = LocalContext.current
+    val cam = remember { ctx.getSystemService(CameraManager::class.java) }
+    val id = remember { runCatching { cam.cameraIdList.firstOrNull { cam.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } }.getOrNull() }
+    var on by remember { mutableStateOf(false) }
+    DisposableEffect(cam) {
+        val cb = object : CameraManager.TorchCallback() {
+            override fun onTorchModeChanged(t: String, v: Boolean) { if (t == id) on = v }
+        }
+        cam.registerTorchCallback(cb, null)
+        onDispose { cam.unregisterTorchCallback(cb) }
+    }
+    return Triple(id, on) { v -> if (id != null) runCatching { cam.setTorchMode(id, v) } }
+}
+
+/**
+ * Torch bottom left, camera bottom right. Each fires on a long press only, so a
+ * pocket can't set them off: the button swells under the finger, then answers
+ * with a buzz. The camera opens in its secure mode, over the lock.
+ */
+@Composable
+private fun Corners(cfg: Cfg, screen: Screen, modifier: Modifier, lift: () -> Unit) {
+    val ctx = LocalContext.current
+    val q = cfg.pal.inkFor(cfg.wallLumAt(0.9, 0.06, w = 1.0, screen = screen))
+    val (torchId, torch, setTorch) = rememberTorch()
+    Row(modifier.fillMaxWidth().padding(horizontal = 30.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (torchId != null) CornerButton(q, "󰛨", torch) { setTorch(!torch) } else Spacer(Modifier.size(52.dp))
+        Spacer(Modifier.weight(1f))
+        CornerButton(q, "󰄀", false) {
+            val secure = android.content.Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            val ok = runCatching { ctx.startActivity(secure) }.isSuccess
+            if (!ok) { lift(); runCatching { ctx.startActivity(android.content.Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+        }
+    }
+}
+
+@Composable
+private fun CornerButton(p: Pal, glyph: String, on: Boolean, fire: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    val grow = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    // the gesture outlives recompositions: read the latest action, not the first one's torch state
+    val act by rememberUpdatedState(fire)
+    Box(
+        Modifier
+            .size(52.dp)
+            .graphicsLayer { scaleX = grow.value; scaleY = grow.value }
+            .background(if (on) p.fg.c().copy(alpha = 0.92f) else p.bg.c().copy(alpha = 0.45f), CircleShape)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown().consume()
+                    val swell = scope.launch { grow.animateTo(1.22f, tween(380)) }
+                    val up = withTimeoutOrNull(400L) { waitForUpOrCancellation() }
+                    if (up == null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        act()
+                        waitForUpOrCancellation()
+                    }
+                    swell.cancel()
+                    scope.launch { grow.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 500f)) }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(glyph, style = T.sans(22f, if (on) p.bg.c() else p.fg.c()).copy(fontFamily = Fonts.mono))
+    }
+}
+
 // ------------------------------------------------------------ quick panel
 
 /**
@@ -583,16 +729,7 @@ private fun LockPanel(p: Pal, modifier: Modifier, close: () -> Unit) {
     val ctx = LocalContext.current
     val look = LocalLook.current
     val haptic = LocalHapticFeedback.current
-    val cam = remember { ctx.getSystemService(CameraManager::class.java) }
-    val torchId = remember { runCatching { cam.cameraIdList.firstOrNull { cam.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } }.getOrNull() }
-    var torch by remember { mutableStateOf(false) }
-    DisposableEffect(cam) {
-        val cb = object : CameraManager.TorchCallback() {
-            override fun onTorchModeChanged(id: String, on: Boolean) { if (id == torchId) torch = on }
-        }
-        cam.registerTorchCallback(cb, null)
-        onDispose { cam.unregisterTorchCallback(cb) }
-    }
+    val (torchId, torch, setTorch) = rememberTorch()
     val canWrite = remember { Settings.System.canWrite(ctx) }
     var rotate by remember { mutableStateOf(Settings.System.getInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1) }
     var bright by remember { mutableFloatStateOf(Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f) }
@@ -636,7 +773,7 @@ private fun LockPanel(p: Pal, modifier: Modifier, close: () -> Unit) {
             .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
     ) {
         Row {
-            if (torchId != null) tile("󰛨", "torch", torch) { runCatching { cam.setTorchMode(torchId, !torch) } }
+            if (torchId != null) tile("󰛨", "torch", torch) { setTorch(!torch) }
             tile("󰑵", "rotate", rotate) {
                 if (canWrite) {
                     rotate = !rotate

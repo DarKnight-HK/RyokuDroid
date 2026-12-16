@@ -52,6 +52,7 @@ object LockOverlay : LockHost {
     fun wake() {
         if (!showing || awake) return
         awake = true
+        dev.hex.strata.ui.LockSignal.woke++
         wokeAt = System.currentTimeMillis()
         Sys.start(app)
         Parallax.start(app)

@@ -9,7 +9,7 @@ import kotlin.math.floor
 
 enum class ColorMode { wallpaper, ryoku, custom }
 
-enum class ClockStyle { inline, stacked, bubble, outline, analog, words, kanji, minimal, glass }
+enum class ClockStyle { inline, stacked, bubble, outline, analog, duo, minimal, glass, frost, side, orbit }
 
 /** Clock colour: auto (two-tone from the palette), or one flat palette colour. */
 enum class ClockTint { auto, light, accent, gold }
@@ -387,7 +387,8 @@ data class Cfg(
             fun strs(k: String) = (m.opt(k) as? JSONArray)?.let { a -> List(a.length()) { a.getString(it) } }
             fun dbls(k: String) = (m.opt(k) as? JSONArray)?.let { a -> List(a.length()) { a.getDouble(it) } } ?: emptyList()
             fun maps(k: String) = (m.opt(k) as? JSONObject)?.let(::unnested) ?: emptyMap()
-            fun <E : Enum<E>> en(k: String, values: Array<E>, fb: E) = values.firstOrNull { it.name == m.opt(k) } ?: fb
+            // retired clock faces: a saved one carries over to its nearest instead of falling back
+            fun <E : Enum<E>> en(k: String, values: Array<E>, fb: E) = values.firstOrNull { it.name == (retired[m.opt(k)] ?: m.opt(k)) } ?: fb
             return Cfg(
                 wall = str("wall"),
                 subject = str("subject"),
@@ -459,17 +460,22 @@ data class Cfg(
 }
 
 /** Rough clock height in dp, used for occlusion checks and layout. */
+/** Clock faces since removed, and the face a saved one becomes. */
+private val retired = mapOf("kanji" to "duo", "tall" to "duo", "words" to "minimal")
+
 fun clockHeight(s: ClockStyle, scale: Double, date: DateFmt = DateFmt.none): Double =
     scale * ((if (date == DateFmt.none || s == ClockStyle.minimal) 0.0 else 40.0) + when (s) {
-        ClockStyle.stacked -> 252.0
+        ClockStyle.stacked -> 200.0
         ClockStyle.inline -> 90.0
         ClockStyle.minimal -> 84.0
         ClockStyle.bubble -> 270.0
         ClockStyle.outline -> 120.0
-        ClockStyle.analog -> 210.0
-        ClockStyle.words -> 200.0
-        ClockStyle.kanji -> 230.0
+        ClockStyle.analog -> 220.0
+        ClockStyle.duo -> 300.0
         ClockStyle.glass -> 160.0
+        ClockStyle.frost -> 170.0
+        ClockStyle.side -> 210.0
+        ClockStyle.orbit -> 220.0
     })
 
 fun lerpColor(a: Int, b: Int, t: Double): Int {

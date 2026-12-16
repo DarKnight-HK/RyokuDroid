@@ -34,6 +34,10 @@ object Sys {
     /** The time, updated on every minute boundary only. */
     val now: StateFlow<LocalDateTime> = _now
 
+    private val _live = MutableStateFlow(false)
+    /** True while some window showing state is up and lit: anything ticking faster than [now] runs only then. */
+    val live: StateFlow<Boolean> = _live
+
     private val _alarm = MutableStateFlow<Long?>(null)
     /** Next alarm the user set, epoch ms, or null. */
     val alarm: StateFlow<Long?> = _alarm
@@ -106,6 +110,7 @@ object Sys {
     fun start(ctx: Context) {
         app = ctx.applicationContext
         if (users++ > 0) return
+        _live.value = true
         main.removeCallbacks(tick)
         tick.run()
         app.registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -121,6 +126,7 @@ object Sys {
     /** That window went away. */
     fun stop() {
         if (users == 0 || --users > 0) return
+        _live.value = false
         main.removeCallbacks(tick)
         runCatching { app.unregisterReceiver(batteryRx) }
         runCatching { app.unregisterReceiver(timeRx) }

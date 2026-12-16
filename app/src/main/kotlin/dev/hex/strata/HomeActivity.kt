@@ -48,6 +48,12 @@ class HomeActivity : ComponentActivity(), HomeHost {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // debug builds: raise the overlay lock without the screen going off (adb testing)
+        // debug builds: set the lock clock face and raise the lock, to screenshot each face
+        intent.getStringExtra("debugClock")?.takeIf { BuildConfig.HOOKS }?.let { name ->
+            ClockStyle.entries.firstOrNull { it.name == name }?.let { s -> kotlinx.coroutines.runBlocking { Store.set(Store.cfg.value.copy(lockClockStyle = s)) } }
+            BarService.instance?.let { LockOverlay.show(it) }
+            return
+        }
         if (intent.getBooleanExtra("debugLock", false) && BuildConfig.HOOKS) {
             BarService.instance?.let { LockOverlay.show(it) }
             return

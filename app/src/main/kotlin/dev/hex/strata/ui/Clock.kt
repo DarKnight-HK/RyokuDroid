@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.graphicsLayer
@@ -144,7 +145,7 @@ private fun ShrinkToWidth(content: @Composable () -> Unit) {
 private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: Float, opts: Map<String, Any>?) {
     // 12h hours carry no leading zero; stacked keeps two digits so its block stays square
     val h = if (cfg.hour24) n.hour else (n.hour % 12).let { if (it == 0) 12 else it }
-    val hh = if (cfg.hour24 || style == ClockStyle.stacked) h.toString().padStart(2, '0') else "$h"
+    val hh = if (cfg.hour24 || style == ClockStyle.stacked || style == ClockStyle.side || style == ClockStyle.frost || style == ClockStyle.duo) h.toString().padStart(2, '0') else "$h"
     val mm = n.minute.toString().padStart(2, '0')
     val glow = if (cfg.clockGlow) Shadow(p.primary.c().copy(alpha = 0.35f), blurRadius = 28f) else null
     val (main, accent) = when (cfg.clockTint) {
@@ -166,8 +167,12 @@ private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: F
                     modifier = Modifier.padding(start = (8 * scale).dp),
                 )
             }
-            Spacer(Modifier.height((14 * scale).dp))
-            Text(mm, style = big(accent, 132f))
+            // the mono face's line box carries half an em of air under the hours: pull the minutes up into it
+            val pull = with(LocalDensity.current) { (132f * scale * 0.42f).sp.toPx() }.toInt()
+            Text(mm, style = big(accent, 132f), modifier = Modifier.layout { m, c ->
+                val pl = m.measure(c)
+                layout(pl.width, (pl.height - pull).coerceAtLeast(0)) { pl.place(0, -pull) }
+            })
         }
         ClockStyle.inline -> Row {
             Text(hh, style = big(main, 92f))
@@ -198,20 +203,42 @@ private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: F
             modifier = Modifier.padding((1.5f * scale).dp),
         )
         ClockStyle.analog -> Dial(n, main, accent, p.muted.c(), if (cfg.clockGlow) p.bg.c() else null, Modifier.size((200 * scale).dp))
-        ClockStyle.words -> {
-            val (a, b) = words(n)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(a, style = T.digits(30f * scale, accent, FontWeight.Bold).copy(shadow = glow, textAlign = TextAlign.Center).ink(1.1f))
-                Spacer(Modifier.height((6 * scale).dp))
-                Text(b, style = T.digits(54f * scale, main, FontWeight.Bold, -1f).copy(shadow = glow, textAlign = TextAlign.Center).ink(1.05f))
-            }
-        }
-        ClockStyle.kanji -> Row {
-            Text(kanji(n.hour) + "時", style = T.jp(64f * scale, main).copy(shadow = glow, lineHeight = 1.05.em))
-            Spacer(Modifier.width((10 * scale).dp))
-            Text(kanji(n.minute) + "分", style = T.jp(40f * scale, accent).copy(shadow = glow), modifier = Modifier.padding(top = (90 * scale).dp))
-        }
         ClockStyle.glass -> GlassTime(n, hh, mm, 190f * scale, main, p.bg.c(), cfg.clockGlow, GlassLook.of(opts), cfg)
+        // ColorOS's tall faces: a condensed cut drawn far taller than it is set, so the digits stand like
+        // columns. Frost is milky glass, clear at the top and thinning so the wall shows through; duo is
+        // solid, dark hours over light minutes
+        ClockStyle.frost -> TallDigits(hh + mm, 130f * scale, frost(main, 0.85f, 0.45f), stretch = 1.8f)
+        ClockStyle.duo -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            // hours in the darkest ink the palette has, minutes in its lightest: two tones that hold on any colour
+            val dark = lerp(p.bg.c(), Color.Black, 0.55f)
+            val light = if (main.luminance() < 0.5f) Color.White else main
+            TallDigits(hh, 150f * scale, Brush.verticalGradient(listOf(dark, dark)))
+            Spacer(Modifier.height((10 * scale).dp))
+            TallDigits(mm, 150f * scale, Brush.verticalGradient(listOf(light, light)))
+        }
+        ClockStyle.side -> Row(verticalAlignment = Alignment.Top) {
+            // one column of digits, read top to bottom, the weekday running down beside it
+            val st = TextStyle(fontFamily = Fonts.tall, fontSize = (58 * scale).sp, fontWeight = FontWeight.Bold).copy(shadow = glow).ink(0.82f)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // one four-line text: the line height sets the spacing, not each line's tall font box;
+                // the minutes take the second tone
+                val minute = if (accent == main) main.copy(alpha = 0.6f) else accent
+                Text(
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append("${hh[0]}\n${hh[1]}\n")
+                        pushStyle(androidx.compose.ui.text.SpanStyle(color = minute)); append("${mm[0]}\n${mm[1]}"); pop()
+                    },
+                    style = st.copy(color = main, lineHeight = 0.88.em, textAlign = TextAlign.Center),
+                )
+            }
+            Spacer(Modifier.width((10 * scale).dp))
+            Text(
+                n.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()).uppercase().toList().joinToString("\n"),
+                style = T.sans(12f * scale, main.copy(alpha = 0.85f), FontWeight.Bold).copy(lineHeight = 1.1.em, textAlign = TextAlign.Center, shadow = Shadow(p.bg.c().copy(alpha = 0.5f), blurRadius = 8f)),
+                modifier = Modifier.padding(top = (6 * scale).dp),
+            )
+        }
+        ClockStyle.orbit -> Orbit(n, main, accent, p.muted.c(), Modifier.size((210 * scale).dp))
         ClockStyle.minimal -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("$hh:$mm", style = T.digits(56f * scale, p.fg.c(), FontWeight.Normal, 6f * scale).ink())
             Spacer(Modifier.height((12 * scale).dp))
@@ -220,53 +247,125 @@ private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: F
     }
 }
 
+/**
+ * Bauhaus dial: the twelve numerals set in a plain sans round a fine minute
+ * track, slim baton hands, and a seconds hand with a counterweight that steps
+ * once a second while the screen is lit.
+ */
 @Composable
 private fun Dial(n: LocalDateTime, main: Color, accent: Color, muted: Color, shade: Color?, modifier: Modifier) {
-    Canvas(modifier) {
+    val sec = rememberSeconds()
+    val measurer = rememberTextMeasurer()
+    // a plain holder, not state: filled during draw, where a state write would ask for another frame
+    val numerals = remember { arrayOfNulls<Pair<Pair<Float, Color>, List<androidx.compose.ui.text.TextLayoutResult>>>(1) }
+    Canvas(modifier.graphicsLayer()) {
         val o = center
-        val r = size.width / 2
+        val r = size.minDimension / 2
         val dp = density
-        if (shade != null) drawCircle(shade.copy(alpha = 0.35f), r, o)
-        for (i in 0 until 12) {
-            val a = i * PI / 6
-            val major = i % 3 == 0
-            val d = Offset(sin(a).toFloat(), -cos(a).toFloat())
-            drawLine(if (major) accent else muted, o + d * (r - (if (major) 18 else 10) * dp), o + d * (r - 4 * dp), (if (major) 4 else 2) * dp, StrokeCap.Round)
+        drawCircle((shade ?: Color.Black).copy(alpha = if (shade != null) 0.4f else 0.22f), r, o)
+        fun dir(a: Double) = Offset(sin(a).toFloat(), -cos(a).toFloat())
+        for (i in 0 until 60) {
+            val d = dir(i * PI / 30)
+            val five = i % 5 == 0
+            drawLine(if (five) main else muted.copy(alpha = 0.7f), o + d * (r - (if (five) 9 else 5) * dp), o + d * (r - 2 * dp), (if (five) 2f else 1f) * dp)
         }
-        fun hand(a: Double, len: Float, w: Float, col: Color) =
-            drawLine(col, o, o + Offset(sin(a).toFloat(), -cos(a).toFloat()) * len, w * dp, StrokeCap.Round)
-        hand((n.hour % 12 + n.minute / 60.0) * PI / 6, r * 0.5f, 9f, main)
-        hand(n.minute * PI / 30, r * 0.78f, 5f, accent)
-        drawCircle(accent, 6 * dp, o)
+        // numerals laid out once per size and colour: the seconds hand redraws this every second
+        val fs = r * 0.16f / (dp * fontScale)
+        val nums = numerals[0]?.takeIf { it.first == fs to main }?.second
+            ?: List(12) { measurer.measure("${it + 1}", T.sans(1f, main, FontWeight.Medium).copy(fontSize = fs.sp)) }.also { numerals[0] = (fs to main) to it }
+        for (h in 1..12) {
+            val t = nums[h - 1]
+            val c = o + dir(h * PI / 6) * (r * 0.76f)
+            drawText(t, topLeft = c - Offset(t.size.width / 2f, t.size.height / 2f))
+        }
+        fun hand(a: Double, len: Float, tail: Float, w: Float, col: Color) {
+            val d = dir(a)
+            drawLine(col, o - d * tail, o + d * len, w * dp, StrokeCap.Butt)
+        }
+        hand((n.hour % 12 + n.minute / 60.0) * PI / 6, r * 0.5f, r * 0.08f, 6f, main)
+        hand(n.minute * PI / 30, r * 0.8f, r * 0.08f, 4f, main)
+        val sa = sec.longValue / 1000 * PI / 30
+        hand(sa, r * 0.86f, r * 0.2f, 1.6f, accent)
+        drawCircle(accent, 4.5f * dp, o - dir(sa) * (r * 0.2f))
+        drawCircle(accent, 3.5f * dp, o)
     }
 }
 
-private val ones = listOf("〇", "一", "二", "三", "四", "五", "六", "七", "八", "九")
-
-/** 0..59 in kanji numerals, written top to bottom (23 → 二十三). */
-private fun kanji(v: Int): String {
-    val t = v / 10
-    val o = v % 10
-    val tens = if (t == 0) "" else if (t == 1) "十" else ones[t] + "十"
-    return (tens + if (o == 0 && t > 0) "" else ones[o]).toList().joinToString("\n")
+/**
+ * The second of the minute, in ms, stepped on the second and only while the
+ * screen is lit (Sys runs only then). Read it in a draw, on its own layer, so
+ * a tick redraws one canvas, not the wallpaper behind it.
+ */
+@Composable
+private fun rememberSeconds(): MutableLongState {
+    val live by Sys.live.collectAsState()
+    val sec = remember { mutableLongStateOf(System.currentTimeMillis() % 60_000 / 1000 * 1000) }
+    LaunchedEffect(live) {
+        while (live) {
+            val t = System.currentTimeMillis()
+            sec.longValue = t % 60_000 / 1000 * 1000
+            kotlinx.coroutines.delay(1000 - t % 1000 + 2)
+        }
+    }
+    return sec
 }
 
-private val num = listOf("twelve", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven")
+/** Milky glass for the tall faces: [top] alpha fading to [bottom]. */
+private fun frost(c: Color, top: Float, bottom: Float) =
+    Brush.verticalGradient(listOf(lerp(c, Color.White, 0.35f).copy(alpha = top), c.copy(alpha = bottom)))
 
-/** "quarter past" / "ten" style: the phrase, then the hour word. */
-private fun words(n: LocalDateTime): Pair<String, String> {
-    val m = Math.round(n.minute / 5.0).toInt() * 5 % 60
-    val h = (n.hour + if (n.minute >= 33) 1 else 0) % 12
-    fun w(m: Int) = when (m) { 5 -> "five"; 10 -> "ten"; 20 -> "twenty"; 25 -> "twenty-five"; else -> "$m" }
-    val phrase = when {
-        m == 0 -> "o'clock"
-        m == 15 -> "quarter past"
-        m == 30 -> "half past"
-        m == 45 -> "quarter to"
-        m < 30 -> "${w(m)} past"
-        else -> "${w(60 - m)} to"
+/**
+ * Condensed digits drawn [stretch] times as tall as their size, laid out at the
+ * stretched height so what sits around them makes room.
+ */
+@Composable
+private fun TallDigits(t: String, size: Float, brush: Brush, stretch: Float = 1.6f) {
+    val st = TextStyle(fontFamily = Fonts.tall, fontSize = size.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.01.em, brush = brush).ink(0.82f)
+    // the digits' ink inside the line box, found once per size (every digit stands the same height):
+    // stretched with it, the box's empty bands would open wide gaps above and below
+    val d = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val (top, bot) = remember(size, d) { inkRows(measurer.measure("0123456789", TextStyle(fontFamily = Fonts.tall, fontSize = size.sp, fontWeight = FontWeight.Bold, color = Color.White).ink(0.82f)), d) }
+    Text(
+        t, style = st,
+        modifier = Modifier.layout { m, c ->
+            val pl = m.measure(c.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+            val ink = (bot - top + 1).coerceAtLeast(1f)
+            layout(pl.width, (ink * stretch).toInt()) {
+                pl.placeWithLayer(0, (-top * stretch).toInt()) { scaleY = stretch; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f) }
+            }
+        },
+    )
+}
+
+/**
+ * Atomic face: the hour and minute ride their own rings as electrons around a
+ * nucleus that reads the time; a seconds spark sweeps the outer ring.
+ */
+@Composable
+private fun Orbit(n: LocalDateTime, main: Color, accent: Color, muted: Color, modifier: Modifier) {
+    val sec = rememberSeconds()
+    val measurer = rememberTextMeasurer()
+    val label = "%02d:%02d".format(n.hour, n.minute)
+    Canvas(modifier.graphicsLayer()) {
+        val o = center
+        val r = size.minDimension / 2
+        val dp = density
+        val rings = listOf(r * 0.48f, r * 0.72f, r * 0.96f)
+        for ((i, rr) in rings.withIndex()) drawCircle(muted.copy(alpha = 0.35f - i * 0.07f), rr, o, style = Stroke(1.2f * dp))
+        fun at(a: Double, rr: Float) = o + Offset(sin(a).toFloat(), -cos(a).toFloat()) * rr
+        val ha = (n.hour % 12 + n.minute / 60.0) * PI / 6
+        val ma = n.minute * PI / 30
+        val sa = sec.longValue / 60_000.0 * 2 * PI
+        // a short comet tail behind the seconds spark
+        for (k in 0 until 10) drawCircle(accent.copy(alpha = 0.35f * (1 - k / 10f)), (2.2f - k * 0.15f) * dp, at(sa - k * 0.035, rings[2]))
+        drawCircle(accent, 3.2f * dp, at(sa, rings[2]))
+        drawCircle(accent, 7f * dp, at(ma, rings[1]))
+        drawCircle(main, 9f * dp, at(ha, rings[0]))
+        drawCircle(main.copy(alpha = 0.12f), r * 0.3f, o)
+        val t = measurer.measure(label, T.digits(1f, main, FontWeight.Bold).copy(fontSize = (r * 0.2f / (dp * fontScale)).sp))
+        drawText(t, topLeft = o - Offset(t.size.width / 2f, t.size.height / 2f))
     }
-    return if (m == 0) "it is" to "${num[h]}\n$phrase" else phrase to num[h]
 }
 
 // ---------------------------------------------------------------- glass
