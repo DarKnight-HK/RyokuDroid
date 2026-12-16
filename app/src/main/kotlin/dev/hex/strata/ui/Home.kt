@@ -223,6 +223,19 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         menuFor = a to onWs
     }
 
+    // open/closed only changes at 0: reading the animated value here would recompose home every frame
+    val drawerOpen by remember { derivedStateOf { sheet.value > 0f } }
+    val ccOpen by remember { derivedStateOf { cc.value > 0f } }
+    var drawerWarm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(600); drawerWarm = true }
+    // home leaves the screen: come back to it closed, not to a half-open panel
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        scope.launch { sheet.snapTo(0f) }
+        scope.launch { cc.snapTo(0f) }
+        menuFor = null
+    }
+    val drawerApps = remember(apps, lists.hidden) { apps.filter { it.pkg !in lists.hidden } }
+    val frequentApps by remember(byPkg) { derivedStateOf { lists.frequent(byPkg) } }
     val es = remember { EditState() }
     val sheets = remember { SheetHost() }
     fun enterEdit() {
@@ -376,7 +389,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 48.dp, bottom = 200.dp)
-                .graphicsLayer { alpha = 1 - sheet.value },
+                .graphicsLayer { alpha = 1 - sheet.value; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha },
         ) { i ->
             if (i == 0) Spacer(Modifier.fillMaxSize())
             else Workspace(
@@ -416,12 +429,13 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             ) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
         }
 
-        // the drawer: not composed at all while closed
-        if (sheet.value > 0f) {
+        // the drawer: built once shortly after start, then parked below the screen,
+        // so opening it never pays for a first composition
+        if ((drawerWarm || drawerOpen)) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { translationY = size.height * (1 - sheet.value) }
+                    .graphicsLayer { translationY = size.height * (1 - sheet.value); alpha = if (sheet.value > 0f) 1f else 0f }
                     // swallow taps so nothing falls through to home
                     .pointerInput(Unit) { detectTapGestures { } },
             ) {
@@ -449,14 +463,15 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                     }
                 }
                 Drawer(
-                    apps.filter { it.pkg !in lists.hidden },
-                    lists.frequent(byPkg),
+                    drawerApps,
+                    frequentApps,
                     cfg,
                     Modifier.nestedScroll(pull),
                     launch = { a, r -> launch(a, r); scope.launch { sheet.snapTo(0f) } },
                     menu = { menu(it) },
                     onHeaderDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
-                    onHeaderDragEnd = { settle(if (sheet.value > 0.5f) 1f else 0f) },
+                    onHeaderDragEnd = { v -> settle(if (v > 300 || (v >= -300 && sheet.value < 0.5f)) 0f else 1f, -v / (hPx * 0.6f)) },
+                    open = drawerOpen,
                 )
 
             }
@@ -476,7 +491,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         }
         // control center, composed only while pulled
         HomeKey.cc = { if (cc.value == 0f && !es.editing) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ccTo(1f) } }
-        if (cc.value > 0f) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height }) {
+        if (ccOpen) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height }) {
             ControlCenter(
                 onDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
                 // let go after pushing it up: a fifth of the way, or any upward flick, puts it away
@@ -579,7 +594,7 @@ private fun Placed(
     val density = LocalDensity.current.density
     val screen = Screen(wPx / density.toDouble(), hPx / density.toDouble())
     val (face, date) = if (id == "clock") cfg.clockLum(cfg.clockStyle, at.y, (box?.height ?: 360) / hPx.toDouble(), at.x, (box?.width ?: (wPx * 0.7f).toInt()) / wPx.toDouble(), screen) else null to null
-    PlacedAt(at, Modifier.graphicsLayer { this.alpha = alpha() }) {
+    PlacedAt(at, Modifier.graphicsLayer { this.alpha = alpha(); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }) {
         Box(Modifier.onSizeChanged { if (it != box) onBox(it) }.editFrame(es, id, cfg.pal)) { WidgetFace(id, cfg, home = true, scale = es.liveScale[id], stretch = es.liveStretch[id], lum = if (id == "clock") face else cfg.wallLumAt(at.y, 0.06, at.x, 0.45, screen), dateLum = date) }
     }
 }

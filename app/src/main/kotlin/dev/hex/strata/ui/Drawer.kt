@@ -128,6 +128,7 @@ fun Drawer(
     menu: (App) -> Unit,
     onHeaderDrag: (Float) -> Unit,
     onHeaderDragEnd: (Float) -> Unit,
+    open: Boolean = true,
 ) {
     val p = cfg.pal
     val look = LocalLook.current
@@ -136,7 +137,9 @@ fun Drawer(
     val focus = LocalFocusManager.current
     var q by remember { mutableStateOf("") }
     var scrub by remember { mutableStateOf<String?>(null) }
-    fun inCat(i: Int) = if (i == 0) apps else apps.filter { it.category in cats[i].ids }
+    // per-category lists, worked out once per app list rather than on every recomposition
+    val byCat = remember(apps) { cats.indices.map { i -> if (i == 0) apps else apps.filter { it.category in cats[i].ids } } }
+    fun inCat(i: Int) = byCat[i]
     // tabs off: one page, every app
     val vis = (0 until if (cfg.drawerTabs) cats.size else 1).filter { it == 0 || inCat(it).isNotEmpty() }
     val pager = rememberPagerState { vis.size }
@@ -144,12 +147,25 @@ fun Drawer(
     val lists = cats.indices.map { rememberLazyListState() }
     val cat = vis.getOrElse(pager.currentPage) { 0 }
     val searching = q.isNotEmpty()
+    // parked, not destroyed: each open starts fresh, at the top of All with no search
+    LaunchedEffect(open) {
+        if (!open) {
+            q = ""; scrub = null; focus.clearFocus()
+            pager.scrollToPage(0)
+            lists.forEach { it.scrollToItem(0) }
+        }
+    }
 
     Column(modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 14.dp)) {
         // header and tabs: dragging here closes
         Column(
             Modifier.fillMaxWidth().pointerInput(Unit) {
-                detectVerticalDragGestures(onDragEnd = { onHeaderDragEnd(0f) }) { _, dy -> onHeaderDrag(dy) }
+                // a flick down closes, not just a drag past halfway
+                val vt = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                detectVerticalDragGestures(
+                    onDragStart = { vt.resetTracking() },
+                    onDragEnd = { onHeaderDragEnd(vt.calculateVelocity().y) },
+                ) { ch, dy -> vt.addPosition(ch.uptimeMillis, ch.position); onHeaderDrag(dy) }
             }.padding(bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

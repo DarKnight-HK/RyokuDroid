@@ -86,60 +86,112 @@ fun AppIcon(app: App, size: Dp = 40.dp, modifier: Modifier = Modifier) {
     val c = Store.cfg.collectAsState().value
     val p = LocalPal.current
     val s = size * c.iconScale.toFloat()
-    val shape: Shape = when (c.iconShape) {
-        IconShape.circle, IconShape.system -> CircleShape
-        IconShape.squircle -> Squircle
-        IconShape.rounded -> RoundedCornerShape(percent = 24)
-        IconShape.square -> RoundedCornerShape(percent = 6)
-    }
-    val m = modifier.size(s)
+    val px = with(androidx.compose.ui.platform.LocalDensity.current) { s.roundToPx() }.coerceAtLeast(1)
+    // one bitmap per icon look, shape and tint baked in: scrolling draws plain images, no clips or filters
+    val art = remember(app, px, c.iconShape, c.iconStyle, c.iconColor, c.iconTint, c.iconImage(app.pkg), p) { IconArt.get(app, c, p, px) }
+    Image(art, app.label, modifier.size(s))
+}
 
-    // the user's own picture beats everything else
-    val own = c.iconImage(app.pkg)?.let { remember(it) { runCatching { BitmapFactory.decodeFile(it)?.asImageBitmap() }.getOrNull() } }
-    if (own != null) {
-        Image(own, app.label, m.clip(shape), contentScale = ContentScale.Crop)
-        return
+/** Renders and keeps app icons in their final look. */
+object IconArt {
+    private val cache = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap) = value.width * value.height * 4
     }
-    val ink = c.iconInk(p).c()
-    // themed: the app's one-colour glyph on a tonal plate, as Android 13 draws it
-    if (c.iconStyle == IconStyle.themed && app.mono != null) {
-        val plate = ink.copy(alpha = 0.24f).compositeOver(p.fg.c().copy(alpha = 0.08f).compositeOver(p.bg.c()))
-        Image(
-            app.mono.asImageBitmap(), app.label, m.clip(shape).background(plate),
-            colorFilter = ColorFilter.tint(lerp(ink, Color.White, 0.2f), BlendMode.SrcIn),
-        )
-        return
+
+    fun get(app: App, c: dev.hex.strata.Cfg, p: dev.hex.strata.Pal, px: Int): androidx.compose.ui.graphics.ImageBitmap {
+        val own = c.iconImage(app.pkg)
+        val key = "${app.pkg}|${app.icon.generationId}|$px|${c.iconShape}|${c.iconStyle}|${c.iconColor}|${c.iconTint}|$own|${p.primary}|${p.fg}|${p.bg}|${p.gold}"
+        cache.get(key)?.let { return it }
+        return render(app, c, p, px, own).asImageBitmap().also { cache.put(key, it) }
     }
-    val filter = when (c.iconStyle) {
-        IconStyle.original -> null
-        IconStyle.grey -> ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-        else -> tint(p, ink, if (c.iconTint <= 0) 1f else c.iconTint.toFloat())
-    }
-    when {
-        c.iconShape == IconShape.system -> Image(app.icon.asImageBitmap(), app.label, m, colorFilter = filter)
-        app.full != null -> Image(app.full.asImageBitmap(), app.label, m.clip(shape), colorFilter = filter)
-        // a legacy icon has no layers to cut: it sits on a plate in the shape
-        else -> Box(m.clip(shape).background(Color(0xFFF4F4F4)).padding(s * 0.16f)) {
-            Image(app.icon.asImageBitmap(), app.label, Modifier.fillMaxSize(), colorFilter = filter)
+
+    private fun shapePath(shape: IconShape, n: Float): android.graphics.Path = android.graphics.Path().apply {
+        when (shape) {
+            IconShape.circle, IconShape.system -> addCircle(n / 2, n / 2, n / 2, android.graphics.Path.Direction.CW)
+            IconShape.rounded -> addRoundRect(0f, 0f, n, n, n * 0.24f, n * 0.24f, android.graphics.Path.Direction.CW)
+            IconShape.square -> addRoundRect(0f, 0f, n, n, n * 0.06f, n * 0.06f, android.graphics.Path.Direction.CW)
+            // superellipse |x|^5 + |y|^5 = 1: the continuous-corner squircle
+            IconShape.squircle -> {
+                val r = n / 2
+                for (i in 0..96) {
+                    val t = i / 96.0 * 2 * Math.PI
+                    val cs = Math.cos(t); val sn = Math.sin(t)
+                    val x = r + r * Math.signum(cs) * Math.pow(Math.abs(cs), 0.4)
+                    val y = r + r * Math.signum(sn) * Math.pow(Math.abs(sn), 0.4)
+                    if (i == 0) moveTo(x.toFloat(), y.toFloat()) else lineTo(x.toFloat(), y.toFloat())
+                }
+                close()
+            }
         }
     }
+
+    private fun filter(c: dev.hex.strata.Cfg, p: dev.hex.strata.Pal, ink: Color): android.graphics.ColorFilter? = when (c.iconStyle) {
+        IconStyle.original -> null
+        IconStyle.grey -> android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
+        else -> android.graphics.ColorMatrixColorFilter(tintMatrix(p, ink, if (c.iconTint <= 0) 1f else c.iconTint.toFloat()))
+    }
+
+    private fun render(app: App, c: dev.hex.strata.Cfg, p: dev.hex.strata.Pal, px: Int, own: String?): android.graphics.Bitmap {
+        val out = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(out)
+        val n = px.toFloat()
+        val dst = android.graphics.RectF(0f, 0f, n, n)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val shape = if (c.iconShape == IconShape.system) IconShape.circle else c.iconShape
+        // the mask: an anti-aliased shape, then the art drawn into it (Canvas clipPath would leave jagged edges)
+        fun mask() = cv.drawPath(shapePath(shape, n), paint)
+        fun into(b: android.graphics.Bitmap, r: android.graphics.RectF = dst, f: android.graphics.ColorFilter? = null, mode: android.graphics.PorterDuff.Mode = android.graphics.PorterDuff.Mode.SRC_IN) {
+            val pp = android.graphics.Paint(paint).apply { xfermode = android.graphics.PorterDuffXfermode(mode); colorFilter = f }
+            cv.drawBitmap(b, null, r, pp)
+        }
+        fun fill(col: Int) = cv.drawPaint(android.graphics.Paint(paint).apply { color = col; xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN) })
+
+        // the user's own picture beats everything else
+        if (own != null) {
+            val pic = runCatching {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(own, o)
+                var k = 1
+                while (minOf(o.outWidth, o.outHeight) / (k * 2) >= px) k *= 2
+                BitmapFactory.decodeFile(own, BitmapFactory.Options().apply { inSampleSize = k })
+            }.getOrNull()
+            if (pic != null) {
+                val side = minOf(pic.width, pic.height)
+                mask()
+                cv.drawBitmap(pic, android.graphics.Rect((pic.width - side) / 2, (pic.height - side) / 2, (pic.width + side) / 2, (pic.height + side) / 2), dst,
+                    android.graphics.Paint(paint).apply { xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN) })
+                return out
+            }
+        }
+        val ink = Color(c.iconInk(p))
+        // themed: the app's one-colour glyph on a tonal plate, as Android 13 draws it
+        if (c.iconStyle == IconStyle.themed && app.mono != null) {
+            val plate = ink.copy(alpha = 0.24f).compositeOver(p.fg.c().copy(alpha = 0.08f).compositeOver(p.bg.c()))
+            mask(); fill(plate.toArgbInt())
+            into(app.mono, f = android.graphics.PorterDuffColorFilter(lerp(ink, Color.White, 0.2f).toArgbInt(), android.graphics.PorterDuff.Mode.SRC_IN), mode = android.graphics.PorterDuff.Mode.SRC_ATOP)
+            return out
+        }
+        val f = filter(c, p, ink)
+        when {
+            c.iconShape == IconShape.system -> cv.drawBitmap(app.icon, null, dst, android.graphics.Paint(paint).apply { colorFilter = f })
+            app.full != null -> { mask(); into(app.full, f = f) }
+            // a legacy icon has no layers to cut: it sits on a plate in the shape
+            else -> {
+                mask(); fill(0xFFF4F4F4.toInt())
+                val i = n * 0.16f
+                into(app.icon, android.graphics.RectF(i, i, n - i, n - i), f, android.graphics.PorterDuff.Mode.SRC_ATOP)
+            }
+        }
+        return out
+    }
 }
 
-/** A continuous-corner square, like the system's squircle mask. */
-private val Squircle = GenericShape { sz, _ ->
-    val w = sz.width
-    val h = sz.height
-    val k = 0.04f // control points near the corners: squarer than a circle, rounder than a rect
-    moveTo(w / 2, 0f)
-    cubicTo(w * (1 - k), 0f, w, h * k, w, h / 2)
-    cubicTo(w, h * (1 - k), w * (1 - k), h, w / 2, h)
-    cubicTo(w * k, h, 0f, h * (1 - k), 0f, h / 2)
-    cubicTo(0f, h * k, w * k, 0f, w / 2, 0f)
-    close()
-}
+private fun Color.toArgbInt() = android.graphics.Color.argb((alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt())
+
+private fun tintMatrix(p: dev.hex.strata.Pal, ink: Color, s: Float): android.graphics.ColorMatrix = android.graphics.ColorMatrix(tintValues(p, ink, s))
 
 /** Greyscale luminance scaled into the ink's hue, lifted toward fg so whites stay paper-coloured. */
-private fun tint(p: dev.hex.strata.Pal, ink: Color, s: Float): ColorFilter {
+private fun tintValues(p: dev.hex.strata.Pal, ink: Color, s: Float): FloatArray {
     val fg = p.fg.c()
     val bg = p.bg.c()
     fun ch(c: Color, i: Int) = when (i) { 0 -> c.red; 1 -> c.green; else -> c.blue }
@@ -153,5 +205,5 @@ private fun tint(p: dev.hex.strata.Pal, ink: Color, s: Float): ColorFilter {
         m[i * 5 + 4] = ch(bg, i) * 255 * 0.15f * s
     }
     m[18] = 1f
-    return ColorFilter.colorMatrix(ColorMatrix(m))
+    return m
 }

@@ -15,7 +15,7 @@ class VaultActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         // hidden apps stay out of recents thumbnails and screenshots (debug builds stay capturable for testing)
-        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (!BuildConfig.HOOKS) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val setup = intent.getBooleanExtra("setup", false)
         setContent {
             StrataTheme {

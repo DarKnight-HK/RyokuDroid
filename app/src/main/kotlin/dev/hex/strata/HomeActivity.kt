@@ -35,6 +35,8 @@ class HomeActivity : ComponentActivity(), HomeHost {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = HomeKey.handler()
         })
+        // home paints every pixel itself: a window background under it would be one more full-screen fill per frame
+        window.setBackgroundDrawable(null)
         setContent { StrataTheme { Home(this) } }
         if (savedInstanceState == null && !getSharedPreferences("strata", 0).getBoolean("setupSeen", false))
             startActivity(Intent(this, SettingsActivity::class.java).putExtra("firstRun", true))
@@ -46,11 +48,11 @@ class HomeActivity : ComponentActivity(), HomeHost {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // debug builds: raise the overlay lock without the screen going off (adb testing)
-        if (intent.getBooleanExtra("debugLock", false) && applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+        if (intent.getBooleanExtra("debugLock", false) && BuildConfig.HOOKS) {
             BarService.instance?.let { LockOverlay.show(it) }
             return
         }
-        intent.getStringExtra("debugSettings")?.takeIf { applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 }?.let {
+        intent.getStringExtra("debugSettings")?.takeIf { BuildConfig.HOOKS }?.let {
             startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", it.ifEmpty { null }))
             return
         }

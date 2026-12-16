@@ -1,5 +1,7 @@
 package dev.hex.strata.ui
 
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -75,8 +77,45 @@ private fun blurSrc(c: Cfg): Src = when {
     else -> wallSrc(c)
 }
 
+/** A cutout cropped to its opaque pixels; [l],[t],[r],[b] are where that crop sat, as fractions of the full image. */
+private class Trimmed(val img: ImageBitmap, val fw: Int, val fh: Int, val l: Float, val t: Float, val r: Float, val b: Float)
+
+private fun trim(img: ImageBitmap): Trimmed {
+    val bm = img.asAndroidBitmap()
+    val w = bm.width; val h = bm.height
+    val px = IntArray(w * h).also { bm.getPixels(it, 0, w, 0, 0, w, h) }
+    var x0 = w; var y0 = h; var x1 = -1; var y1 = -1
+    for (y in 0 until h) { val row = y * w; for (x in 0 until w) if (px[row + x] ushr 24 > 8) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y } }
+    if (x1 < 0) return Trimmed(img, w, h, 0f, 0f, 1f, 1f)
+    val cut = android.graphics.Bitmap.createBitmap(bm, x0, y0, x1 - x0 + 1, y1 - y0 + 1).also { it.prepareToDraw() }
+    return Trimmed(cut.asImageBitmap(), w, h, x0.toFloat() / w, y0.toFloat() / h, (x1 + 1f) / w, (y1 + 1f) / h)
+}
+
+/** [cover], but only the trimmed part, placed where it sat in the full image. */
+private fun DrawScope.coverPart(s: Trimmed, c: Cfg, k: Float) {
+    val sw = size.width
+    val sh = size.height
+    val aspect = s.fw.toFloat() / s.fh
+    val dh = if (sw / sh > aspect) sw / aspect else sh
+    val dw = dh * aspect
+    val x = (sw - dw) * (c.wallX.toFloat() + 1) / 2
+    val y = (sh - dh) * (c.wallY.toFloat() + 1) / 2
+    val l = sw / 2 + (x - sw / 2) * k
+    val t = sh / 2 + (y - sh / 2) * k
+    val W = dw * k; val H = dh * k
+    val L = l + W * s.l; val T = t + H * s.t
+    drawImage(
+        s.img,
+        dstOffset = IntOffset(L.roundToInt(), T.roundToInt()),
+        dstSize = IntSize((W * (s.r - s.l)).roundToInt(), (H * (s.b - s.t)).roundToInt()),
+        filterQuality = FilterQuality.Low,
+    )
+}
+
 /** Cover fit at (wallX, wallY), then scaled by [k] about the centre. Wall, cutout and blur share it, so they line up. */
-private fun DrawScope.cover(img: ImageBitmap, c: Cfg, k: Float, q: FilterQuality = FilterQuality.Low) {
+private fun DrawScope.drawCoverAlpha(img: ImageBitmap, c: Cfg, k: Float, a: Float) = cover(img, c, k, FilterQuality.Low, a)
+
+private fun DrawScope.cover(img: ImageBitmap, c: Cfg, k: Float, q: FilterQuality = FilterQuality.Low, a: Float = 1f) {
     val sw = size.width
     val sh = size.height
     val aspect = img.width.toFloat() / img.height
@@ -92,6 +131,7 @@ private fun DrawScope.cover(img: ImageBitmap, c: Cfg, k: Float, q: FilterQuality
         dstOffset = IntOffset(l.roundToInt(), t.roundToInt()),
         dstSize = IntSize((dw * k).roundToInt(), (dh * k).roundToInt()),
         filterQuality = q,
+        alpha = a,
     )
 }
 
@@ -111,7 +151,7 @@ fun DepthScene(
     middleInFront: Boolean = false,
     middle: (@Composable () -> Unit)? = null,
 ) {
-    BoxWithConstraints(modifier.fillMaxSize().background(cfg.pal.bg.c())) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
         val d = LocalDensity.current
         val wPx = constraints.maxWidth
         val hPx = constraints.maxHeight
@@ -124,24 +164,43 @@ fun DepthScene(
         val dh = (hPx * k).roundToInt()
 
         val wall by rememberImage(wallSrc(cfg), dw, dh)
-        val subj by rememberImage(if (depth && cfg.depth) subjectSrc(cfg) else null, dw, dh)
+        val subjFull by rememberImage(if (depth && cfg.depth) subjectSrc(cfg) else null, dw, dh)
+        // the cutout trimmed to its subject: transparent margins would still be blended, pixel by pixel, every frame
+        val subj by produceState<Trimmed?>(null, subjFull) { value = subjFull?.let { withContext(Dispatchers.Default) { trim(it) } } }
         val blur by rememberImage(blurSrc(cfg), wPx / 8, hPx / 8)
+        // the backdrop with its tint baked in, once: one small opaque draw per frame instead of a stretched image plus a blended rect
+        val bg = cfg.pal.bg
+        val veilArt = androidx.compose.runtime.remember(blur, bg) {
+            blur?.let { b ->
+                val out = android.graphics.Bitmap.createBitmap(b.width, b.height, android.graphics.Bitmap.Config.ARGB_8888)
+                val cv = android.graphics.Canvas(out)
+                cv.drawBitmap(b.asAndroidBitmap(), 0f, 0f, null)
+                cv.drawColor(androidx.compose.ui.graphics.Color(bg).copy(alpha = 0.55f).toArgb())
+                out.prepareToDraw()
+                out.asImageBitmap()
+            }
+        }
         val tilt by Parallax.tilt.collectAsState()
 
         // a tilt frame only moves layers: state is read in the layer block, never in composition
         fun Modifier.moving(units: Float) = graphicsLayer {
+            // fully under the opaque backdrop (drawer or panel open): skip the layer outright
+            alpha = if (veil() >= 1f) 0f else 1f
             translationX = (tilt.x * units * strength) * density + drift()
             translationY = tilt.y * units * 0.7f * strength * density
         }
 
-        Canvas(Modifier.fillMaxSize().moving(22f)) { wall?.let { cover(it, cfg, k, FilterQuality.Medium) } }
+        // the wallpaper is opaque: once it's in, the plain fill under it is skipped
+        if (wall == null) Box(Modifier.fillMaxSize().background(cfg.pal.bg.c()))
+        Canvas(Modifier.fillMaxSize().moving(22f)) { wall?.let { cover(it, cfg, k) } }
         if (middle != null && !middleInFront) Box(Modifier.fillMaxSize().moving(-14f)) { middle() }
-        subj?.let { s -> Canvas(Modifier.fillMaxSize().moving(22f)) { cover(s, cfg, k) } }
+        subj?.let { s -> Canvas(Modifier.fillMaxSize().moving(22f)) { coverPart(s, cfg, k) } }
         if (middle != null && middleInFront) Box(Modifier.fillMaxSize().moving(-14f)) { middle() }
-        Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = veil(); translationX = drift() }) {
-            if (veil() <= 0f) return@Canvas
-            blur?.let { cover(it, cfg, k, FilterQuality.Medium) }
-            drawRect(cfg.pal.bg.c().copy(alpha = 0.55f))
+        // alpha goes into the paint, not a layer: a faded layer would cost a full-screen offscreen pass every frame
+        Canvas(Modifier.fillMaxSize().graphicsLayer { translationX = drift() }) {
+            val a = veil()
+            if (a <= 0f) return@Canvas
+            veilArt?.let { drawCoverAlpha(it, cfg, k, a) }
         }
     }
 }

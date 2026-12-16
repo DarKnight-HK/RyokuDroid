@@ -63,6 +63,7 @@ class ComposeOverlay(
             parked = false
             val lp = v.layoutParams as WindowManager.LayoutParams
             lp.alpha = 1f
+            v.visibility = android.view.View.VISIBLE
             lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             runCatching { wm.updateViewLayout(v, lp) }
             owner?.resume()
@@ -126,6 +127,8 @@ class ComposeOverlay(
             lp.alpha = 0f
             lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             runCatching { wm.updateViewLayout(v, lp) }
+            // invisible, not just see-through: a parked window draws nothing at all
+            v.visibility = android.view.View.INVISIBLE
             owner?.pause()
             return
         }

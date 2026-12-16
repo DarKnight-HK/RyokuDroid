@@ -8,7 +8,6 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // separate id: installs beside the Flutter build until it replaces it
         applicationId = "dev.hex.ryoku_mobile"
         minSdk = 26
         targetSdk = 36
@@ -17,18 +16,26 @@ android {
     }
 
     buildTypes {
+        debug { buildConfigField("boolean", "HOOKS", "true") }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            buildConfigField("boolean", "HOOKS", "false")
+        }
+        // release speed with the adb test hooks on: what gets measured on the phone
+        create("staging") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "HOOKS", "true")
         }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
 }
 
 dependencies {
