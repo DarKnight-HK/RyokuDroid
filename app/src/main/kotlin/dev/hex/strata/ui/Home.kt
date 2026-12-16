@@ -375,14 +375,14 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             middleInFront = es.editing || clockBuried(cfg, wPx, hPx, d.density, clockBox),
             middle = {
                 if ("clock" in cfg.homeWidgets) Placed(cfg, "clock", wPx, hPx, es, clockBox, { clockBox = it }) {
-                    (1 - sheet.value) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
+                    (1 - 3 * sheet.value).coerceAtLeast(0f) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
                 }
             },
         )
 
         // home widgets, first page only, in front of the wallpaper
         for (id in cfg.homeWidgets) if (id != "clock") Placed(cfg, id, wPx, hPx, es) {
-            (1 - sheet.value) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
+            (1 - 3 * sheet.value).coerceAtLeast(0f) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
         }
 
         // workspaces
@@ -391,7 +391,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 48.dp, bottom = 200.dp)
-                .graphicsLayer { alpha = 1 - sheet.value; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha },
+                // gone in the first third of the pull: nothing half-faded drawn over the rising sheet
+                .graphicsLayer { alpha = (1 - 3 * sheet.value).coerceAtLeast(0f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha },
         ) { i ->
             if (i == 0) Spacer(Modifier.fillMaxSize())
             else Workspace(
@@ -410,7 +411,12 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
-                .graphicsLayer { translationY = size.height * 1.3f * maxOf(sheet.value, cc.value) },
+                .graphicsLayer {
+                    // out of the way ahead of the sheet, and not drawn at all once it's out
+                    val v = (maxOf(sheet.value, cc.value) * 3).coerceAtMost(1f)
+                    translationY = size.height * 1.3f * v
+                    alpha = if (v >= 1f) 0f else 1f
+                },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             WorkspaceBar(pages, pager.currentPage, p, lists.ws.size < 5, { scope.launch { pager.animateScrollToPage(it) } }, lists::addWorkspace, es)
