@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -83,13 +84,16 @@ object CcOverlay {
                 }
             }
             // opaque early, so the stock shade collapsing underneath never shows through
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (a.value / 0.3f).coerceAtMost(1f) }.background(p.bg.c()).noRippleClick { close() })
-            if (a.value > 0f) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - a.value) * size.height }) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (a.value / 0.3f).coerceAtMost(1f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }.background(p.bg.c()).noRippleClick { close() })
+            // built once and kept while the window is parked: a pull never waits for a first composition
+            val open by remember { derivedStateOf { a.value > 0f } }
+            Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - a.value) * size.height }) {
                 ControlCenter(
                     onDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { a.snapTo((a.value + dy / h).coerceIn(0f, 1f)) } },
                     // a sixth of the way, or any upward flick, puts it away
                     onDragEnd = { v -> if (v < -250 || (v <= 300 && a.value < 0.85f)) close() else to(1f, v) },
-                    onClose = { scope.launch { a.snapTo(0f); BarService.instance?.let { hide(it) } } },
+                    onClose = { close() },
+                    open = open,
                 )
             }
         }

@@ -160,16 +160,19 @@ private val tileGlyphs = linkedMapOf(
  * the keyboard (an overlay must ask for input focus first).
  */
 @Composable
-fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: () -> Unit, focus: (Boolean) -> Unit = {}) {
+fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: () -> Unit, focus: (Boolean) -> Unit = {}, open: Boolean = true) {
     val cfg by Store.cfg.collectAsState()
     val p = cfg.pal
     val ctx = LocalContext.current
     val look = LocalLook.current
     val access = remember { Notifs.access(ctx) }
-    DisposableEffect(access) {
-        if (access) Notifs.watch(true)
-        Sys.start(ctx) // the clock and network tick while it is open, wherever it is drawn
-        onDispose { if (access) Notifs.watch(false); Sys.stop() }
+    // kept built while closed (no cold start on a pull), but only ticks and watches while open
+    DisposableEffect(access, open) {
+        if (open) {
+            if (access) Notifs.watch(true)
+            Sys.start(ctx) // the clock and network tick while it is open, wherever it is drawn
+        }
+        onDispose { if (open) { if (access) Notifs.watch(false); Sys.stop() } }
     }
     // a list pushed past its end hands the rest of the swipe to the panel
     val conn = remember {
@@ -198,7 +201,7 @@ fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: 
             Spacer(Modifier.weight(1f))
             if (look.kanji) Text("制御", Modifier.padding(bottom = 4.dp), style = T.jp(18f, p.primary.c()))
         }
-        Tiles(p, onClose)
+        Tiles(p, onClose, open)
         Spacer(Modifier.height(10.dp))
         Brightness(p)
         val media by Notifs.media.collectAsState()
@@ -225,7 +228,7 @@ fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Tiles(p: Pal, onClose: () -> Unit) {
+private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
     val ctx = LocalContext.current
     val look = LocalLook.current
     val haptic = LocalHapticFeedback.current
@@ -233,6 +236,8 @@ private fun Tiles(p: Pal, onClose: () -> Unit) {
     remember { Torch.has(ctx) } // start watching now: the camera service reports the torch at once
     var order by remember { mutableStateOf(Store.ccTiles) }
     var editing by remember { mutableStateOf(false) }
+    // each open reads the switches fresh and leaves any half-done edit
+    LaunchedEffect(open) { if (open) states = Sw.states(ctx) else editing = false }
     val dnd by Notifs.dnd.collectAsState()
     val net by Sys.net.collectAsState()
     fun st(k: String) = states[k] ?: false
@@ -476,7 +481,8 @@ private fun Notifications(p: Pal, onClose: () -> Unit, focus: (Boolean) -> Unit)
             ) {
                 for ((i, n) in (if (expanded) g else g.take(1)).withIndex()) {
                     if (i > 0) Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(p.muted.c().copy(alpha = 0.14f)))
-                    Item(
+                    // keyed: a swiped-away card's state must not pass to the one that takes its slot
+                    key(n.key) { Item(
                         p, n, expanded,
                         menuOpen = menu == n.key,
                         reply = replying?.takeIf { it.first == n.key }?.second,
@@ -487,7 +493,7 @@ private fun Notifications(p: Pal, onClose: () -> Unit, focus: (Boolean) -> Unit)
                         endReply = { focus(false); replying = null },
                         closeMenu = { menu = null },
                         onClose = onClose,
-                    )
+                    ) }
                 }
                 if (g.size > 1 && !expanded) More(p, "+${g.size - 1} more from ${g.first().app}") { open += pkg }
                 if (g.size > 1 && pkg in open) More(p, "Show less") { open -= pkg }

@@ -227,7 +227,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
     val drawerOpen by remember { derivedStateOf { sheet.value > 0f } }
     val ccOpen by remember { derivedStateOf { cc.value > 0f } }
     var drawerWarm by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { delay(600); drawerWarm = true }
+    var ccWarm by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(600); drawerWarm = true; delay(400); ccWarm = true }
     // home leaves the screen: come back to it closed, not to a half-open panel
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
         scope.launch { sheet.snapTo(0f) }
@@ -491,12 +492,13 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         }
         // control center, composed only while pulled
         HomeKey.cc = { if (cc.value == 0f && !es.editing) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ccTo(1f) } }
-        if (ccOpen) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height }) {
+        if (ccWarm || ccOpen) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height; alpha = if (cc.value > 0f) 1f else 0f }) {
             ControlCenter(
                 onDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
                 // let go after pushing it up: a fifth of the way, or any upward flick, puts it away
                 onDragEnd = { v -> ccTo(if (v < -250 || (v <= 300 && cc.value < 0.8f)) 0f else 1f, v / (hPx * 0.6f)) },
                 onClose = { ccTo(0f) },
+                open = ccOpen,
             )
         }
 
