@@ -117,7 +117,7 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
             Spacer(Modifier.weight(1f))
             if (busy || status != null) CircularProgressIndicator(Modifier.padding(end = 12.dp).size(18.dp), color = p.primary.c(), strokeWidth = 2.dp)
         }
-        val title = if (page == null) "Settings" else pages.first { it.id == page }.title
+        val title = pages.firstOrNull { it.id == page }?.title ?: "Settings"
         Text(title, Modifier.padding(8.dp, 36.dp, 8.dp, 28.dp), style = T.sans(if (page == null) 40f else 34f, p.fg.c()))
         status?.let { Text(it, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 12.dp), style = T.sans(14f, p.primary.c())) }
 

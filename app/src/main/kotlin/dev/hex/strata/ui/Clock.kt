@@ -127,7 +127,9 @@ fun BigClock(
 private fun ShrinkToWidth(content: @Composable () -> Unit) {
     Layout(content) { ms, c ->
         val pl = ms.first().measure(Constraints())
-        val k = if (c.hasBoundedWidth && pl.width > c.maxWidth) c.maxWidth.toFloat() / pl.width else 1f
+        // a clock that has to shrink keeps a margin; edge to edge reads as cut off
+        val room = if (c.hasBoundedWidth) (c.maxWidth - 28.dp.roundToPx()).coerceAtLeast(c.maxWidth / 2) else Int.MAX_VALUE
+        val k = if (pl.width > room) room.toFloat() / pl.width else 1f
         layout((pl.width * k).toInt(), (pl.height * k).toInt()) {
             pl.placeWithLayer(0, 0) {
                 scaleX = k; scaleY = k
@@ -373,7 +375,7 @@ private fun GlassTime(n: LocalDateTime, hh: String, mm: String, size: Float, mai
     val rim = max(1f, size * 0.0075f) * d.density
     // tabular cells: the clock keeps one width all day, so it never shuffles sideways
     // on a minute change, and the depth check (is it behind her?) doesn't flip with it
-    val cell = remember(style) { ('0'..'9').maxOf { measurer.measure(it.toString(), style).size.width } }
+    val cell = remember(style) { ('0'..'9').maxOf { measurer.measure(it.toString(), style).size.width } + (rim * 2).toInt() + 2 }
 
     Row(
         Modifier.layout { m, c ->

@@ -103,7 +103,8 @@ private data class Hit(val id: String, val thumb: String, val full: String, val 
 @Composable
 fun WallsScreen(close: () -> Unit) {
     val c by Store.cfg.collectAsState()
-    val src by Wall.source.collectAsState()
+    val source by Wall.source.collectAsState()
+    val src = source ?: Store.cfg.value.wall
     val p = c.pal
     var doomed by remember { mutableStateOf<File?>(null) }
     val look = LocalLook.current
@@ -114,7 +115,10 @@ fun WallsScreen(close: () -> Unit) {
     var mine by remember { mutableStateOf(listOf<File>()) }
     fun reload() = scope.launch {
         mine = withContext(Dispatchers.IO) {
-            Wall.dir.listFiles { f -> f.name.matches(Regex("(?i).*\\.(jpe?g|png|webp)$")) }?.sortedByDescending { it.lastModified() } ?: emptyList()
+            val saved = Wall.dir.listFiles { f -> f.name.matches(Regex("(?i).*\\.(jpe?g|png|webp)$")) }?.sortedByDescending { it.lastModified() } ?: emptyList()
+            // the one in use always shows first, wherever it came from (a picked file, an import)
+            val cur = src?.let(::File)?.takeIf { it.exists() && saved.none { s -> s.path == it.path } }
+            listOfNotNull(cur) + saved
         }
     }
     LaunchedEffect(Unit) { reload() }
@@ -167,7 +171,7 @@ fun WallsScreen(close: () -> Unit) {
                 } else LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(mine, key = { it.path }) { f ->
                         Box {
-                            Thumb(f.path, f.path == src, p, onLong = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); doomed = f }) { if (doomed == f) doomed = null else apply(f.path) }
+                            Thumb(f.path, f.path == src, p, onLong = { if (f.parentFile == Wall.dir) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); doomed = f } }) { if (doomed == f) doomed = null else apply(f.path) }
                             if (doomed == f) Text(
                                 "DELETE",
                                 Modifier.align(Alignment.Center).clip(RoundedCornerShape(10.dp)).background(p.urgent.c()).noRippleClick {

@@ -53,7 +53,9 @@ class HomeActivity : ComponentActivity(), HomeHost {
             return
         }
         intent.getStringExtra("debugSettings")?.takeIf { BuildConfig.HOOKS }?.let {
-            startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", it.ifEmpty { null }))
+            val i = Intent(this, SettingsActivity::class.java)
+            if (it in setOf("walls", "crop", "setup")) i.putExtra("sub", it) else i.putExtra("page", it.ifEmpty { null })
+            startActivity(i)
             return
         }
         if (Intent.ACTION_MAIN == intent.action) HomeKey.handler()

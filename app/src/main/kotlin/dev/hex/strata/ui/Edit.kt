@@ -326,9 +326,9 @@ fun AddSlot(size: androidx.compose.ui.unit.Dp, p: Pal, onTap: () -> Unit) {
 fun EditTool(glyph: String, label: String, p: Pal, strong: Boolean = false, modifier: Modifier = Modifier, onTap: () -> Unit) {
     val look = LocalLook.current
     Column(
-        modifier.widthIn(max = 64.dp).padding(horizontal = 2.dp)
+        modifier.widthIn(min = if (strong) 60.dp else 0.dp, max = 72.dp).padding(horizontal = 2.dp)
             .then(if (strong) Modifier.background(p.primary.c().copy(alpha = T.selectedFill), RoundedCornerShape(T.radius(look))).border(1.dp, p.primary.c(), RoundedCornerShape(T.radius(look))) else Modifier)
-            .noRippleClick(onTap).padding(vertical = 8.dp),
+            .noRippleClick(onTap).padding(horizontal = if (strong) 10.dp else 0.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Mark(glyph, if (strong && !look.kanji) p.fg.c() else p.primary.c(), 18f)
