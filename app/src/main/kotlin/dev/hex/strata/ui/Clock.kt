@@ -317,18 +317,22 @@ private fun glyphArt(t: androidx.compose.ui.text.TextLayoutResult, d: androidx.c
         ), drawStyle = Stroke(rim))
     }
 
-    var shadow: ImageBitmap? = null
+    if (!glow) return GlyphArt(mask, face, null, 0f)
+    // the shadow baked into the face, so a frame draws two full-glyph passes, not three.
+    // Under glass the lens covers the glyph, so only the shadow outside it can show: cut the inside out
+    // first, then the face goes over the lens exactly as it did before.
     val blur = size * 0.07f * d.density
     val pad = blur * 2
-    if (glow) {
-        val sw = (w + 2 * pad).toInt(); val sh = (h + 2 * pad).toInt()
-        shadow = ImageBitmap(sw, sh)
-        paint(shadow, androidx.compose.ui.geometry.Size(sw.toFloat(), sh.toFloat())) {
-            translate(pad, pad) { drawText(t, color = Color.Transparent, shadow = Shadow(shade.copy(alpha = 0.28f), Offset(0f, size * 0.015f * d.density), blur)) }
+    val sw = (w + 2 * pad).toInt(); val sh = (h + 2 * pad).toInt()
+    val over = ImageBitmap(sw, sh)
+    paint(over, androidx.compose.ui.geometry.Size(sw.toFloat(), sh.toFloat())) {
+        translate(pad, pad) {
+            drawText(t, color = Color.Transparent, shadow = Shadow(shade.copy(alpha = 0.28f), Offset(0f, size * 0.015f * d.density), blur))
+            if (look.glass) drawText(t, color = Color.Black, blendMode = androidx.compose.ui.graphics.BlendMode.DstOut)
+            drawImage(face)
         }
     }
-    // without the wallpaper yet, the glass still reads: a faint body in the mask's place
-    return GlyphArt(mask, face, shadow, pad)
+    return GlyphArt(mask, over, null, pad)
 }
 
 /** The glass clock's own look, kept in the clock's style map. */
@@ -478,7 +482,7 @@ private fun GlassTime(n: LocalDateTime, hh: String, mm: String, size: Float, mai
                     // wallpaper not decoded yet: a plain tint for that first frame
                     drawImage(art.mask.asImageBitmap(), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(main.copy(alpha = 0.3f)))
                 }
-                drawImage(art.face)
+                drawImage(art.face, Offset(-art.pad, -art.pad))
             }
         }
     }
