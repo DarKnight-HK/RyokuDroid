@@ -42,7 +42,7 @@ object LockOverlay : LockHost {
         app = svc.applicationContext
         if (host.show(svc) { StrataTheme { LockScreen(this) } }) LockSignal.reset++
         // raised at screen off, or still up when the screen went off on it
-        if (svc.getSystemService(PowerManager::class.java).isInteractive) wake() else sleep(true)
+        if (svc.getSystemService(PowerManager::class.java).isInteractive) wake() else rest(true)
     }
 
     /** Screen on with the lock up: start the clock, tilt and notifications. */
@@ -59,7 +59,7 @@ object LockOverlay : LockHost {
     }
 
     /** Screen off: stop them, and never wake to an open panel. */
-    fun sleep(reset: Boolean = false) {
+    fun rest(reset: Boolean = false) {
         if (reset) LockSignal.reset++
         if (!awake) return
         awake = false
@@ -69,7 +69,7 @@ object LockOverlay : LockHost {
     }
 
     fun hide(ctx: Context) {
-        sleep()
+        rest()
         host.hide(ctx)
     }
 

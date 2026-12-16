@@ -108,7 +108,7 @@ class BarService : AccessibilityService() {
             // panel but leaves the phone awake: that is not a lock
             if (off && getSystemService(PowerManager::class.java).isInteractive) return
             if (off) {
-                if (LockOverlay.showing) LockOverlay.sleep(reset = true) else raiseLock()
+                if (LockOverlay.showing) LockOverlay.rest(reset = true) else raiseLock()
             } else if (st == Display.STATE_ON && LockOverlay.showing) {
                 LockOverlay.wake()
             } else if (st == Display.STATE_ON && Store.cfg.value.lock && getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
