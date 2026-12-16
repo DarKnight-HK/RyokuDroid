@@ -59,6 +59,8 @@ class SheetHost {
 @Composable
 fun SheetLayer(host: SheetHost) {
     val c = host.content ?: return
+    // back closes the sheet first, not the screen under it (and its unsaved edits)
+    androidx.activity.compose.BackHandler { host.close() }
     val cfg by Store.cfg.collectAsState()
     val p = cfg.pal
     val maxH = (LocalConfiguration.current.screenHeightDp * 0.6f).dp
@@ -262,10 +264,28 @@ fun WidgetGallery(home: Boolean, pick: (String) -> Unit) {
                 Modifier.weight(1f).aspectRatio(1.25f).background(p.fg.c().copy(alpha = 0.06f), RoundedCornerShape(20.dp)).noRippleClick { pick(id) }.padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { WidgetFace(id, c, home, scale = if (id == "clock") 0.45f else 1f) }
+                FitScaled(Modifier.weight(1f).fillMaxWidth()) { WidgetFace(id, c, home, scale = if (id == "clock") 0.45f else 1f) }
                 Text(widgetNames[id] ?: id, style = T.sans(13f, p.fg.c(), FontWeight.SemiBold), modifier = Modifier.padding(top = 8.dp))
             }
             if (row.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+/**
+ * Lays [content] out as wide as it would be on screen, then shrinks it to fit:
+ * squeezed into a gallery cell, widgets wrapped ("6 / 9 / %") and crushed their columns.
+ */
+@Composable
+private fun FitScaled(modifier: Modifier, content: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(content, modifier.clipToBounds()) { ms, cs ->
+        val natural = maxOf(cs.maxWidth, 320.dp.roundToPx())
+        val pl = ms.map { it.measure(androidx.compose.ui.unit.Constraints(maxWidth = natural, maxHeight = androidx.compose.ui.unit.Constraints.Infinity)) }
+        layout(cs.maxWidth, cs.maxHeight) {
+            for (pc in pl) {
+                val k = minOf(1f, cs.maxWidth.toFloat() / pc.width.coerceAtLeast(1), cs.maxHeight.toFloat() / pc.height.coerceAtLeast(1))
+                pc.placeWithLayer((cs.maxWidth - pc.width) / 2, (cs.maxHeight - pc.height) / 2) { scaleX = k; scaleY = k }
+            }
         }
     }
 }

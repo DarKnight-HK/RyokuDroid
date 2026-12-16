@@ -34,9 +34,9 @@ class LockActivity : ComponentActivity(), LockHost {
             it.hide(WindowInsets.Type.statusBars())
             it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        // the preview swallows back like a real lock; the editor leaves
+        // never over the keyguard, so the preview needn't trap back like a real lock: back returns to the editor
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { if (editing) close() }
+            override fun handleOnBackPressed() = if (editing) close() else leave()
         })
         setContent { StrataTheme { LockScreen(this, editing) } }
     }
