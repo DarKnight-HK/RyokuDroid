@@ -24,6 +24,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import dev.hex.strata.Cfg
 import dev.hex.strata.Parallax
@@ -147,6 +150,12 @@ fun DepthScene(
     modifier: Modifier = Modifier,
     veil: () -> Float = { 0f },
     drift: () -> Float = { 0f },
+    /**
+     * Panels that slide in as sheets: x the part covered from the top, y from the bottom (0..1).
+     * Given, the veil is an opaque frosted sheet riding with the panel edge and the scene is
+     * clipped to the band still showing, so each pixel is filled about once, not five times.
+     */
+    sheets: (() -> Offset)? = null,
     depth: Boolean = true,
     middleInFront: Boolean = false,
     middle: (@Composable () -> Unit)? = null,
@@ -190,17 +199,35 @@ fun DepthScene(
             translationY = tilt.y * units * 0.7f * strength * density
         }
 
+        fun Modifier.band() = if (sheets == null) this else drawWithContent {
+            val c = sheets()
+            val t = size.height * c.x
+            val b = size.height * (1 - c.y)
+            if (b <= t) return@drawWithContent
+            if (t <= 0f && b >= size.height) drawContent() else clipRect(top = t, bottom = b) { this@drawWithContent.drawContent() }
+        }
+
         // the wallpaper is opaque: once it's in, the plain fill under it is skipped
         if (wall == null) Box(Modifier.fillMaxSize().background(cfg.pal.bg.c()))
-        Canvas(Modifier.fillMaxSize().moving(22f)) { wall?.let { cover(it, cfg, k) } }
-        if (middle != null && !middleInFront) Box(Modifier.fillMaxSize().moving(-14f)) { middle() }
-        subj?.let { s -> Canvas(Modifier.fillMaxSize().moving(22f)) { coverPart(s, cfg, k) } }
-        if (middle != null && middleInFront) Box(Modifier.fillMaxSize().moving(-14f)) { middle() }
+        Canvas(Modifier.fillMaxSize().band().moving(22f)) { wall?.let { cover(it, cfg, k) } }
+        if (middle != null && !middleInFront) Box(Modifier.fillMaxSize().band().moving(-14f)) { middle() }
+        subj?.let { s -> Canvas(Modifier.fillMaxSize().band().moving(22f)) { coverPart(s, cfg, k) } }
+        if (middle != null && middleInFront) Box(Modifier.fillMaxSize().band().moving(-14f)) { middle() }
         // alpha goes into the paint, not a layer: a faded layer would cost a full-screen offscreen pass every frame
         Canvas(Modifier.fillMaxSize().graphicsLayer { translationX = drift() }) {
+            val art = veilArt
+            if (sheets != null) {
+                if (art == null) return@Canvas
+                val c = sheets()
+                val t = size.height * c.x
+                val b = size.height * (1 - c.y)
+                if (t > 0f) clipRect(bottom = minOf(t, size.height)) { drawCoverAlpha(art, cfg, k, 1f) }
+                if (b < size.height) clipRect(top = maxOf(b, t, 0f)) { drawCoverAlpha(art, cfg, k, 1f) }
+                return@Canvas
+            }
             val a = veil()
             if (a <= 0f) return@Canvas
-            veilArt?.let { drawCoverAlpha(it, cfg, k, a) }
+            art?.let { drawCoverAlpha(it, cfg, k, a) }
         }
     }
 }

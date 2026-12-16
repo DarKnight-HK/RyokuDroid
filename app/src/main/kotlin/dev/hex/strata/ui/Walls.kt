@@ -48,7 +48,7 @@ import java.net.URL
 import java.net.URLEncoder
 
 /** Thumbnails decoded at thumbnail size only, files or URLs, kept while browsing. */
-private object Thumbs {
+internal object Thumbs {
     val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }

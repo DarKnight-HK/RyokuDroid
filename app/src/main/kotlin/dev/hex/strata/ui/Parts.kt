@@ -94,6 +94,7 @@ fun AppIcon(app: App, size: Dp = 40.dp, modifier: Modifier = Modifier) {
 
 /** Renders and keeps app icons in their final look. */
 object IconArt {
+    fun trim() = cache.evictAll()
     private val cache = object : android.util.LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap) = value.width * value.height * 4
     }

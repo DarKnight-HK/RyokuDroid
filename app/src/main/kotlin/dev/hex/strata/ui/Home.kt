@@ -366,6 +366,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         DepthScene(
             cfg = cfg,
             veil = { maxOf(sheet.value, cc.value) },
+            sheets = { androidx.compose.ui.geometry.Offset(cc.value, sheet.value) },
             // workspace slide: the wall drifts a little; total stays inside the overscan
             drift = {
                 if (pages > 1) -((pager.currentPage + pager.currentPageOffsetFraction) / (pages - 1) - 0.5f) * wPx * 0.05f else 0f
