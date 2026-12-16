@@ -56,6 +56,10 @@ import kotlinx.coroutines.launch
 import dev.hex.strata.Wall
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import kotlinx.coroutines.delay
 import dev.hex.strata.Vault
 import kotlin.math.abs
@@ -878,7 +882,7 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
         contentAlignment = Alignment.BottomCenter,
     ) {
         Panel(
-            Modifier.navigationBarsPadding().padding(14.dp).pointerInput(Unit) { detectTapGestures { } },
+            Modifier.navigationBarsPadding().imePadding().padding(14.dp).pointerInput(Unit) { detectTapGestures { } },
             alpha = 0.94f,
             padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
         ) {
@@ -886,6 +890,7 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
                 // the name is the rename field: tap it and type
                 val scope = rememberCoroutineScope()
                 var name by remember(a.pkg) { mutableStateOf(a.label) }
+                val nameFocus = remember { androidx.compose.ui.focus.FocusRequester() }
                 fun rename() {
                     val t = name.trim()
                     val c = Store.cfg.value
@@ -897,12 +902,17 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
                     }) { AppIcon(a, 34.dp) }
                     Spacer(Modifier.width(12.dp))
                     androidx.compose.foundation.text.BasicTextField(
-                        name, { name = it }, Modifier.weight(1f).onFocusChanged { if (!it.isFocused && name.trim() != a.label) rename() },
+                        name, { name = it }, Modifier.weight(1f).focusRequester(nameFocus).onFocusChanged { if (!it.isFocused && name.trim() != a.label) rename() },
                         singleLine = true, textStyle = T.mono(look, 15f, p.fg.c(), FontWeight.Bold), cursorBrush = SolidColor(p.primary.c()),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { rename(); close() }),
                     )
-                    Text("✎", style = T.mono(look, 13f, p.muted.c()))
+                    // the pencil starts the rename: a 48dp button, not a bare glyph
+                    Box(
+                        Modifier.size(48.dp).semantics { contentDescription = "Rename"; role = androidx.compose.ui.semantics.Role.Button }
+                            .noRippleClick { nameFocus.requestFocus() },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("✎", style = T.mono(look, 15f, p.muted.c())) }
                 }
                 Spacer(Modifier.height(6.dp))
                 item("力", if (a.pkg in lists.pinned) "unpin from dock" else "pin to dock") { lists.togglePin(a.pkg) }
@@ -923,7 +933,7 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
                 Spacer(Modifier.height(4.dp))
                 if (onWs != null) item("外", "remove from workspace") { lists.removeFromWorkspace(a.pkg) }
                 item("隠", "hide from drawer") { lists.toggleHidden(a.pkg) }
-                item("絵", if (Store.cfg.value.iconImage(a.pkg) != null) "another picture" else "use a picture") {
+                item("絵", if (Store.cfg.value.iconImage(a.pkg) != null) "choose another icon" else "custom icon from a picture") {
                     pickIcon(a.pkg)
                 }
                 if (Store.cfg.value.iconOverrides[a.pkg] != null) item("戻", "back to the app's own icon and name") {
@@ -932,6 +942,16 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
                 item("情", "app info") {
                     ctx.startActivity(
                         android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + a.pkg))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+                // the system asks to confirm; preinstalled apps can't be removed, so they get no row
+                val removable = remember(a.pkg) {
+                    runCatching { ctx.packageManager.getApplicationInfo(a.pkg, 0).flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0 }.getOrDefault(false)
+                }
+                if (removable) item("除", "uninstall") {
+                    ctx.startActivity(
+                        android.content.Intent(android.content.Intent.ACTION_DELETE, android.net.Uri.parse("package:" + a.pkg))
                             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 }

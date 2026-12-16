@@ -141,6 +141,7 @@ val kanjiIcons: Map<String, ImageVector> = mapOf(
     "外" to Icons.Outlined.RemoveCircleOutline,
     "隠" to Icons.Outlined.VisibilityOff,
     "情" to Icons.Outlined.Info,
+    "除" to Icons.Outlined.Delete,
     "選" to Icons.Outlined.PhotoLibrary,
     "層" to Icons.Outlined.Layers,
     "帯" to Icons.Rounded.SpaceBar,
