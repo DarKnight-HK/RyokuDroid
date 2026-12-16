@@ -153,7 +153,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
         val clockTop = hPx * clockAt.y.toFloat()
         // editing draws everything in front, where it can be touched
         val clockBehind = !editing && cfg.lockDepth && "clock" in w &&
-            (cfg.clockAlwaysBehind() || !cfg.clockBuried(clockAt.y, clockH / hPx.toDouble(), clockAt.x, clockW, screen, cfg.dateUnder(cfg.lockClockStyle)))
+            (cfg.clockAlwaysBehind() || !cfg.clockBuried(clockAt.y, clockH / hPx.toDouble(), clockAt.x, clockW, screen, cfg.dateUnder(cfg.lockClockStyle), seeThrough = cfg.lockClockStyle == dev.hex.strata.ClockStyle.glass))
         val ci = w.indexOf("clock")
         val flowing = w.filter { it != "hint" && it != "clock" && at(it) == null }
         val before = if (ci < 0) emptyList() else w.take(ci).filter { it in flowing }

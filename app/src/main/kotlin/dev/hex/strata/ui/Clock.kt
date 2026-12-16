@@ -270,6 +270,18 @@ private fun words(n: LocalDateTime): Pair<String, String> {
 
 // ---------------------------------------------------------------- glass
 
+/** Top and bottom of the glyph's ink inside its line box, in px. */
+private fun inkRows(t: androidx.compose.ui.text.TextLayoutResult, d: androidx.compose.ui.unit.Density): Pair<Float, Float> {
+    val w = t.size.width.coerceAtLeast(1); val h = t.size.height.coerceAtLeast(1)
+    val b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ALPHA_8)
+    androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(d, androidx.compose.ui.unit.LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(b.asImageBitmap()), androidx.compose.ui.geometry.Size(w.toFloat(), h.toFloat())) { drawText(t, color = Color.White) }
+    val a = ByteArray(w * h); b.copyPixelsToBuffer(java.nio.ByteBuffer.wrap(a)); b.recycle()
+    fun has(y: Int): Boolean { for (x in 0 until w) if (a[y * w + x].toInt() != 0) return true; return false }
+    val top = (0 until h).firstOrNull(::has) ?: 0
+    val bot = (h - 1 downTo 0).firstOrNull(::has) ?: (h - 1)
+    return top.toFloat() to bot.toFloat()
+}
+
 /** One glass digit, rendered: [shadow] under, wallpaper through [mask], [face] (frost and rim) over. */
 private class GlyphArt(val mask: android.graphics.Bitmap, val face: ImageBitmap, val shadow: ImageBitmap?, val pad: Float) {
     val lens = HashMap<ImageBitmap, android.graphics.BitmapShader>(2)
@@ -375,6 +387,8 @@ private fun GlassTime(n: LocalDateTime, hh: String, mm: String, size: Float, mai
     val rim = max(1f, size * 0.0075f) * d.density
     // tabular cells: the clock keeps one width all day, so it never shuffles sideways
     // on a minute change, and the depth check (is it behind her?) doesn't flip with it
+    val zero = remember(style) { measurer.measure("0", style) }
+    val ink = remember(zero) { inkRows(zero, d) }
     val cell = remember(style) { ('0'..'9').maxOf { measurer.measure(it.toString(), style).size.width } + (rim * 2).toInt() + 2 }
 
     Row(
@@ -408,10 +422,11 @@ private fun GlassTime(n: LocalDateTime, hh: String, mm: String, size: Float, mai
                     label = "digit",
                 ) { c ->
                     if (c == ':') {
-                        Canvas(Modifier.size((dot * 2.4f).dp, (size * 0.83f).dp)) {
+                        // same box as a digit, dots set against the digits' real ink, not a guess at it
+                        Canvas(Modifier.size((dot * 2.4f).dp, with(d) { zero.size.height.toDp() })) {
                             val r = dot * density / 2
-                            for (y in listOf(0.36f, 0.7f)) {
-                                val o = Offset(this.size.width / 2, this.size.height * y)
+                            for (y in listOf(0.3f, 0.75f)) {
+                                val o = Offset(this.size.width / 2, ink.first + (ink.second - ink.first) * y)
                                 // squashed: the clock is stretched 1.3× tall, so they land round
                                 drawOval(main.copy(alpha = if (look.glass) 0.55f else 0.9f), Offset(o.x - r, o.y - r / 1.3f), androidx.compose.ui.geometry.Size(2 * r, 2 * r / 1.3f))
                             }

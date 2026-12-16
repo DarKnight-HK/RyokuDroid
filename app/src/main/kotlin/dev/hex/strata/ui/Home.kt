@@ -583,6 +583,7 @@ internal fun clockBuried(c: Cfg, wPx: Float, hPx: Float, density: Float, box: an
         w = box?.let { it.width / wPx.toDouble() } ?: (0.75 * sc).coerceIn(0.3, 0.95),
         screen = Screen(wPx / density.toDouble(), hPx / density.toDouble()),
         dateBelow = c.dateUnder(c.clockStyle),
+        seeThrough = c.clockStyle == dev.hex.strata.ClockStyle.glass,
     )
 }
 

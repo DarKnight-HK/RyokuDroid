@@ -32,6 +32,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -168,7 +173,7 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
                         s.Toggle("depth clock", "clock behind the subject", c.lockDepth) { put(c.copy(lockDepth = it)) }
                         s.Toggle("widgets deep", "widgets behind the subject too, where they stay readable", c.widgetDepth) { put(c.copy(widgetDepth = it)) }
                         s.TextField("custom text", c.lockText) { put(c.copy(lockText = it)) }
-                        s.Label("Widgets · ‹ moves one earlier")
+                        s.Label("Widgets · drag ≡ to reorder")
                         LockWidgetList(c) { put(c.copy(lockWidgets = it)) }
                         s.Action("preview", "show the lock now") { LockActivity.open(ctx, edit = false) }
                     }
@@ -351,28 +356,63 @@ private fun Themes(c: Cfg, p: Pal, pick: (UiTheme) -> Unit) {
     }
 }
 
-/** Lock widgets: on ones in their order first, then the off ones. */
+/** Lock widgets: on ones in their order first, then the off ones. Drag ≡ to rearrange the on ones. */
 @Composable
 private fun LockWidgetList(c: Cfg, set: (List<String>) -> Unit) {
     val p = c.pal
     val look = LocalLook.current
-    val order = c.lockWidgets + lockWidgetIds.filter { it !in c.lockWidgets }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val live = remember { mutableStateOf(c.lockWidgets) }
+    var dragging by remember { mutableStateOf<String?>(null) }
+    var dy by remember { mutableFloatStateOf(0f) } // the dragged row's offset from its slot
+    var rowH by remember { mutableIntStateOf(1) }
+    LaunchedEffect(c.lockWidgets) { if (dragging == null) live.value = c.lockWidgets }
+    val on = live.value
+    val order = on + lockWidgetIds.filter { it !in on }
     Column(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-        for (id in order) {
-            val on = id in c.lockWidgets
+        for (id in order) key(id) {
+            val isOn = id in on
+            val lifted = dragging == id
             Row(
-                Modifier.fillMaxWidth().padding(bottom = 4.dp).background(p.fg.c().copy(alpha = 0.04f), RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth()
+                    .onSizeChanged { rowH = it.height }
+                    .zIndex(if (lifted) 1f else 0f)
+                    .graphicsLayer { if (lifted) { translationY = dy; shadowElevation = 8f; shape = RoundedCornerShape(10.dp) } }
+                    .padding(bottom = 4.dp)
+                    .background(lerpColorC(p.bg.c(), p.fg.c(), if (lifted) 0.12f else 0.04f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val i = c.lockWidgets.indexOf(id)
-                Text("‹", Modifier.noRippleClick {
-                    if (i > 0) set(c.lockWidgets.toMutableList().apply { removeAt(i); add(i - 1, id) })
-                }.padding(horizontal = 6.dp), style = T.mono(look, 16f, if (i > 0) p.primary.c() else p.muted.c().copy(alpha = 0.3f)))
-                Spacer(Modifier.width(8.dp))
-                Text(widgetNames[id] ?: id, Modifier.weight(1f), style = T.mono(look, 13f, if (on) p.fg.c() else p.muted.c()))
-                Text(if (on) "[on]" else "[off]", Modifier.noRippleClick {
-                    set(if (on) c.lockWidgets - id else order.filter { it in c.lockWidgets || it == id })
-                }, style = T.mono(look, 11f, if (on) p.primary.c() else p.muted.c(), FontWeight.Bold))
+                Text(
+                    "≡",
+                    Modifier.then(if (!isOn) Modifier else Modifier.pointerInput(id) {
+                        detectDragGestures(
+                            onDragStart = { dragging = id; dy = 0f; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress) },
+                            onDragEnd = { dragging = null; dy = 0f; if (live.value != c.lockWidgets) set(live.value) },
+                            onDragCancel = { dragging = null; dy = 0f; live.value = c.lockWidgets },
+                        ) { ch, d ->
+                            ch.consume()
+                            dy += d.y
+                            val l = live.value
+                            val i = l.indexOf(id)
+                            // past half a row: swap with the neighbour, and carry the offset over
+                            val step = rowH.toFloat().coerceAtLeast(1f)
+                            if (dy > step / 2 && i < l.lastIndex) {
+                                live.value = l.toMutableList().apply { removeAt(i); add(i + 1, id) }; dy -= step
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            } else if (dy < -step / 2 && i > 0) {
+                                live.value = l.toMutableList().apply { removeAt(i); add(i - 1, id) }; dy += step
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    }).padding(horizontal = 8.dp, vertical = 2.dp),
+                    style = T.mono(look, 18f, if (isOn) p.primary.c() else p.muted.c().copy(alpha = 0.25f)),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(widgetNames[id] ?: id, Modifier.weight(1f), style = T.mono(look, 13f, if (isOn) p.fg.c() else p.muted.c()))
+                Text(if (isOn) "[on]" else "[off]", Modifier.noRippleClick {
+                    set(if (isOn) on - id else order.filter { it in on || it == id })
+                }, style = T.mono(look, 11f, if (isOn) p.primary.c() else p.muted.c(), FontWeight.Bold))
             }
         }
     }

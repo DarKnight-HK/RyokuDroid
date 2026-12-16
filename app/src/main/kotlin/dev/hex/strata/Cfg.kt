@@ -272,7 +272,7 @@ data class Cfg(
      * top [y] and height [h], centred on [x] with width [w] (screen fractions).
      * Then the clock is drawn in front: depth must never eat a digit.
      */
-    fun clockBuried(y: Double, h: Double, x: Double = 0.5, w: Double = 0.7, screen: Screen = Screen(1.0, 2.0), dateBelow: Boolean = false): Boolean {
+    fun clockBuried(y: Double, h: Double, x: Double = 0.5, w: Double = 0.7, screen: Screen = Screen(1.0, 2.0), dateBelow: Boolean = false, seeThrough: Boolean = false): Boolean {
         val g = subjectRows
         if (g.size != 401) {
             if (g.isEmpty()) return false
@@ -290,6 +290,13 @@ data class Cfg(
         // a date line along the bottom has no top half to spare: it must be clear
         val rb = r1 - ceil((r1 - r0) * 0.22).toInt().coerceIn(1, r1 - r0)
         var sum = 0.0
+        // glass digits show the scene through them, so the time still reads with her in front of
+        // a good part of it; it only comes forward once she hides most of it
+        if (seeThrough) {
+            var cov = 0.0
+            for (c in c0 until c1) for (r in r0 until r1) cov += g[r * cols + c]
+            return cov / ((c1 - c0) * (r1 - r0)).coerceAtLeast(1) > 0.55
+        }
         for (c in c0 until c1) {
             var top = 0.0
             var all = 0.0
