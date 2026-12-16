@@ -207,8 +207,10 @@ object Notifs {
 
     fun open(key: String): Boolean {
         val sbn = find(key) ?: return false
+        // nothing to open: say so, so the caller can offer something else instead of closing on nothing
+        val pi = sbn.notification.contentIntent ?: return false
         return runCatching {
-            sbn.notification.contentIntent?.send(null, 0, null, null, null, null, bal())
+            pi.send(null, 0, null, null, null, null, bal())
             if (sbn.notification.flags and Notification.FLAG_AUTO_CANCEL != 0) NotifService.instance?.cancelNotification(key)
             true
         }.getOrDefault(false)

@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -243,6 +245,10 @@ fun Drawer(
             val best = apps.maxByOrNull { score(it.label, needle) }?.takeIf { score(it.label, needle) > 0 }
             if (best != null) launch(best, null)
             else actions.firstOrNull { it.first.startsWith(needle) }?.let { openPanel(ctx, it.second) }
+                // nothing installed or built in by that name: Go means "find it"
+                ?: if (needle.isNotEmpty()) runCatching {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://search?q=" + android.net.Uri.encode(needle) + "&c=apps")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } else null
         }
     }
 }
@@ -279,10 +285,15 @@ private fun Page(list: List<App>, frequent: List<App>, cfg: Cfg, p: Pal, state: 
 fun Cell(a: App, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     // where it sits is only wanted on the tap: keep the layout handle, not a state written every scroll frame
     val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    val src = remember { MutableInteractionSource() }
+    // the finger's down shows at once: a slight sink, read at draw time so a press never recomposes the list
+    val pressed by src.collectIsPressedAsState()
+    val sink by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.93f else 1f, androidx.compose.animation.core.spring(stiffness = 1400f), label = "press")
     Box(
         modifier
             .onPlaced { at[0] = it }
-            .combinedClickable(remember { MutableInteractionSource() }, null, onLongClick = { menu(a) }) {
+            .graphicsLayer { scaleX = sink; scaleY = sink }
+            .combinedClickable(src, null, onLongClick = { menu(a) }) {
                 launch(a, at[0]?.takeIf { it.isAttached }?.boundsInWindow())
             },
     ) { content() }
@@ -334,6 +345,7 @@ private fun Results(apps: List<App>, q: String, p: Pal, launch: (App, Rect?) -> 
     val look = LocalLook.current
     val found = remember(apps, q) { apps.map { it to score(it.label, q) }.filter { it.second > 0 }.sortedByDescending { it.second }.map { it.first } }
     val acts = actions.filter { it.first.startsWith(q) }
+    val ctx = LocalContext.current
     LazyColumn(Modifier.fillMaxSize()) {
         items(found.size) { i -> AppRow(found[i], p, i == 0, launch, menu) }
         items(acts) { a ->
@@ -345,8 +357,26 @@ private fun Results(apps: List<App>, q: String, p: Pal, launch: (App, Rect?) -> 
                 Spacer(Modifier.width(8.dp))
             }
         }
-        if (found.isEmpty() && acts.isEmpty()) item {
-            Text("no match for \"$q\"", Modifier.fillMaxWidth().padding(top = 40.dp), textAlign = TextAlign.Center, style = T.mono(look, 12f, p.muted.c()))
+        // nothing installed by that name: offer to go and find it, not a dead end
+        if (found.isEmpty()) {
+            item {
+                if (acts.isEmpty()) Text("no app called \"$q\"", Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 8.dp), textAlign = TextAlign.Center, style = T.mono(look, 12f, p.muted.c()))
+            }
+            for ((label, uri, glyph) in listOf(
+                Triple("Find \"$q\" in Play Store", "market://search?q=" + android.net.Uri.encode(q) + "&c=apps", "󰓜"),
+                Triple("Search the web for \"$q\"", "https://www.google.com/search?q=" + android.net.Uri.encode(q), "󰖟"),
+            )) item(label) {
+                Row(
+                    Modifier.fillMaxWidth().height(ROW_H.dp).noRippleClick {
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) { Text(glyph, style = T.digits(20f, p.primary.c())) }
+                    Spacer(Modifier.width(10.dp))
+                    Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.mono(look, 14f, p.fg.c()))
+                }
+            }
         }
     }
 }

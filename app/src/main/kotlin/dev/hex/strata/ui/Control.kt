@@ -1,5 +1,7 @@
 package dev.hex.strata.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.role
 import android.content.Context
@@ -183,8 +185,9 @@ object Sw {
 }
 
 private val tileGlyphs = linkedMapOf(
-    "wifi" to "󰖩", "data" to "󰳎", "bt" to "󰂯", "airplane" to "󰀝", "torch" to "󰛨", "dnd" to "󰂛",
-    "rotate" to "󰑵", "night" to "󰖔", "hotspot" to "󰀂", "location" to "󰍎", "record" to "󰑋", "shot" to "󰹑",
+    // the first two rows are what a compact panel shows: the everyday switches
+    "wifi" to "󰖩", "data" to "󰳎", "bt" to "󰂯", "hotspot" to "󰀂", "torch" to "󰛨", "dnd" to "󰂛",
+    "rotate" to "󰑵", "airplane" to "󰀝", "night" to "󰖔", "location" to "󰍎", "record" to "󰑋", "shot" to "󰹑",
     "saver" to "󰂏", "dark" to "󰔎", "sound" to "󰕾", "system" to "󰂚", "cast" to "󰐾", "song" to "󰝚", "settings" to "󰒓",
 )
 
@@ -273,8 +276,10 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
     var editing by remember { mutableStateOf(false) }
     // each open reads the switches fresh and leaves any half-done edit
     // read off the main thread: binder calls and an interface scan would cost the pull its first frames
+    // two rows by default, so the notifications get the screen; every open starts compact
+    var allTiles by remember { mutableStateOf(false) }
     LaunchedEffect(open) {
-        if (open) states = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sw.states(ctx) } else editing = false
+        if (open) states = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sw.states(ctx) } else { editing = false; allTiles = false }
     }
     val dnd by Notifs.dnd.collectAsState()
     val net by Sys.net.collectAsState()
@@ -364,20 +369,29 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
             Spacer(Modifier.weight(1f))
             for (t in net.ims) Text(t, Modifier.padding(start = 6.dp), style = T.eyebrow(look, p.muted.c(), 0.8f))
             Spacer(Modifier.width(8.dp))
-            Text("󰐥", Modifier.noRippleClick { sys("power") }, style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
+            Text("󰐥", Modifier.semantics { contentDescription = "Power menu"; role = Role.Button }.noRippleClick { sys("power") }.padding(horizontal = 12.dp, vertical = 2.dp), style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
         }
         Spacer(Modifier.height(8.dp))
     }
 
     if (!editing) {
-        for (row in shown.chunked(4)) {
+        val rows = shown.chunked(4)
+        for (row in if (allTiles) rows else rows.take(2)) {
             Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                 for (k in row) tile(k, Modifier.weight(1f))
                 repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        Text("EDIT TILES", Modifier.fillMaxWidth().noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); editing = true }
-            .semantics { role = androidx.compose.ui.semantics.Role.Button }.padding(vertical = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.muted.c(), 0.85f))
+        Row(Modifier.fillMaxWidth()) {
+            if (rows.size > 2) Text(
+                if (allTiles) "⌃  FEWER" else "⌄  ALL ${shown.size} TILES",
+                Modifier.weight(1f).heightIn(min = 44.dp).noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); allTiles = !allTiles }
+                    .semantics { role = Role.Button }.padding(vertical = 13.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.primary.c(), 0.85f),
+            )
+            Text("EDIT TILES", Modifier.weight(1f).heightIn(min = 44.dp).noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); editing = true }
+                .semantics { role = Role.Button }.padding(vertical = 13.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.muted.c(), 0.85f))
+        }
         return
     }
 
@@ -540,13 +554,16 @@ internal fun ago(t: Long): String {
 @Composable
 private fun Notifications(p: Pal, onClose: () -> Unit, focus: (Boolean) -> Unit) {
     val list by Notifs.list.collectAsState()
-    var gone by remember { mutableStateOf(setOf<String>()) }
-    val shown = list.filter { it.key !in gone }
+    // cleared here, hidden until the listener catches up. Keyed with the post time: a chat app
+    // re-posts under the same key, and its next message must show
+    var gone by remember { mutableStateOf(mapOf<String, Long>()) }
+    val shown = list.filter { gone[it.key] != it.time }
+    var quietOpen by remember { mutableStateOf<Boolean?>(null) }
     val open = remember { mutableStateListOf<String>() }
     var menu by remember { mutableStateOf<String?>(null) }
     var replying by remember { mutableStateOf<Pair<String, Int>?>(null) }
     val haptic = LocalHapticFeedback.current
-    fun drop(k: String) { gone = gone + k }
+    fun drop(n: Notif) { gone = gone + (n.key to n.time) }
 
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -555,7 +572,7 @@ private fun Notifications(p: Pal, onClose: () -> Unit, focus: (Boolean) -> Unit)
             if (shown.any { it.clearable }) Text(
                 "Clear all",
                 Modifier.background(p.muted.c().copy(alpha = 0.16f), RoundedCornerShape(20.dp))
-                    .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); gone = gone + shown.filter { it.clearable }.map { it.key }; Notifs.dismissAll() }
+                    .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); gone = gone + shown.filter { it.clearable }.associate { it.key to it.time }; Notifs.dismissAll() }
                     .padding(vertical = 7.dp, horizontal = 14.dp),
                 style = sans(13f, p.fg.c(), FontWeight.SemiBold),
             )
@@ -583,25 +600,38 @@ private fun Notifications(p: Pal, onClose: () -> Unit, focus: (Boolean) -> Unit)
                         p, n, expanded,
                         menuOpen = menu == n.key,
                         reply = replying?.takeIf { it.first == n.key }?.second,
-                        tap = { if (menu != null) menu = null else { Notifs.open(n.key); onClose() } },
+                        // nothing to open (no content intent): show what can be done instead of closing on nothing
+                        tap = { if (menu != null) menu = null else if (Notifs.open(n.key)) onClose() else menu = n.key },
                         long = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); menu = if (menu == n.key) null else n.key },
-                        gone = { drop(n.key) },
+                        gone = { drop(n) },
+                        // a collapsed stack swiped away goes whole, as it looks
+                        swipeAll = if (!expanded && g.size > 1) ({ for (x in g) if (x.clearable) { Notifs.dismiss(x.key); drop(x) } }) else null,
                         startReply = { i2 -> focus(true); replying = n.key to i2 },
                         endReply = { focus(false); replying = null },
                         closeMenu = { menu = null },
                         onClose = onClose,
                     ) }
                 }
-                if (g.size > 1 && !expanded) More(p, "+${g.size - 1} more from ${g.first().app}") { open += pkg }
-                if (g.size > 1 && pkg in open) More(p, "Show less") { open -= pkg }
+                if (g.size > 1 && !expanded) More(p, "+${g.size - 1} more from ${g.first().app}  ⌄") { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); open += pkg }
+                if (g.size > 1 && pkg in open) More(p, "Show less  ⌃") { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); open -= pkg }
             }
         }
 
         LazyColumn(Modifier.fillMaxSize()) {
             items(loud, key = { "l" + it.first().pkg }) { group(it) }
             if (quiet.isNotEmpty()) {
-                item { Text("Silent", Modifier.padding(6.dp, 10.dp, 6.dp, 8.dp), style = sans(13f, p.muted.c(), FontWeight.SemiBold)) }
-                items(quiet, key = { "q" + it.first().pkg }) { group(it) }
+                // a long silent list folds away by default; the header says how much is in it
+                val qOpen = quietOpen ?: (quiet.size <= 3)
+                item("silentHead") {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); quietOpen = !qOpen }.padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Silent · ${quiet.sumOf { it.size }}", Modifier.weight(1f), style = sans(13f, p.muted.c(), FontWeight.SemiBold))
+                        Text(if (qOpen) "⌃" else "⌄", style = sans(15f, p.muted.c()))
+                    }
+                }
+                if (qOpen) items(quiet, key = { "q" + it.first().pkg }) { group(it) }
             }
         }
     }
@@ -624,10 +654,11 @@ internal fun Chip(p: Pal, label: String, strong: Boolean = false, on: () -> Unit
 @Composable
 private fun Item(
     p: Pal, n: Notif, expanded: Boolean, menuOpen: Boolean, reply: Int?,
-    tap: () -> Unit, long: () -> Unit, gone: () -> Unit,
+    tap: () -> Unit, long: () -> Unit, gone: () -> Unit, swipeAll: (() -> Unit)? = null,
     startReply: (Int) -> Unit, endReply: () -> Unit, closeMenu: () -> Unit, onClose: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val accent = if (n.color != 0 && (n.color ushr 24) > 0) Color(n.color or 0xFF000000.toInt()) else p.primary.c()
     val body = @Composable {
         Column(Modifier.combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onLongClick = long, onClick = tap)) {
@@ -669,6 +700,13 @@ private fun Item(
                     Spacer(Modifier.width(10.dp))
                     Image(it.asImageBitmap(), null, Modifier.size(40.dp).clip(CircleShape))
                 }
+                // the options (snooze, settings, dismiss) shouldn't hide behind a long press alone
+                Box(
+                    Modifier.padding(start = 2.dp).size(40.dp).offset(x = 8.dp, y = (-8).dp)
+                        .semantics { contentDescription = "Notification options"; role = Role.Button }
+                        .noRippleClick(long),
+                    contentAlignment = Alignment.Center,
+                ) { Text("⋯", style = sans(18f, if (menuOpen) accent else p.muted.c(), FontWeight.Bold)) }
             }
             when {
                 menuOpen -> Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 60.dp, end = 16.dp, bottom = 12.dp)) {
@@ -676,12 +714,15 @@ private fun Item(
                         onClose()
                         Sw.start(ctx, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, n.pkg))
                     }
-                    for ((label, min) in listOf("1 h" to 60, "8 h" to 480)) Chip(p, "Snooze $label") { Notifs.snooze(n.key, min); gone(); closeMenu() }
+                    for ((label, min) in listOf("15 m" to 15, "1 h" to 60, "8 h" to 480)) Chip(p, "Snooze $label") { Notifs.snooze(n.key, min); gone(); closeMenu() }
                     if (n.clearable) Chip(p, "Dismiss", strong = true) { Notifs.dismiss(n.key); gone(); closeMenu() }
                 }
                 reply != null -> ReplyField(p, n.actions[reply].title, send = { t -> Notifs.action(n.key, reply, t); endReply() }, cancel = endReply)
                 n.actions.isNotEmpty() -> Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 60.dp, end = 16.dp, bottom = 12.dp)) {
-                    for ((i, a) in n.actions.withIndex()) Chip(p, a.title) { if (a.reply) startReply(i) else Notifs.action(n.key, i, null) }
+                    for ((i, a) in n.actions.withIndex()) Chip(p, a.title) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (a.reply) startReply(i) else Notifs.action(n.key, i, null)
+                    }
                 }
             }
         }
@@ -689,7 +730,7 @@ private fun Item(
     if (!n.clearable) return body()
     val state = rememberSwipeToDismissBoxState()
     LaunchedEffect(state.currentValue) {
-        if (state.currentValue != SwipeToDismissBoxValue.Settled) { Notifs.dismiss(n.key); gone() }
+        if (state.currentValue != SwipeToDismissBoxValue.Settled) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); swipeAll?.invoke() ?: run { Notifs.dismiss(n.key); gone() } }
     }
     SwipeToDismissBox(state, backgroundContent = {}) { Box(Modifier.background(lerpC(p.bg.c(), p.fg.c(), 0.06f))) { body() } }
 }
