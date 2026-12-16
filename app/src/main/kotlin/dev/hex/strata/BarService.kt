@@ -482,12 +482,18 @@ class BarService : AccessibilityService() {
         }
 
         /** Width each side cluster may take: the screen minus the camera hole and 70dp around it, halved. */
-        private val side: Float by lazy {
-            val wm = context.getSystemService(WindowManager::class.java)
-            val rects = runCatching { wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRects }.getOrNull()
-            val hole = rects?.firstOrNull { it.top < h }
-            val gap = if (hole == null) 0f else hole.width() + 70 * d
-            (width - gap) / 2 - 18 * d
+        // measured once the view has a width: computed before layout it came out from a zero width,
+        // and a service context's window metrics may carry no cutout at all
+        private var sideAt = -1
+        private var sideW = 0f
+        private val side: Float get() {
+            if (sideAt != width) {
+                sideAt = width
+                val hole = dev.hex.strata.ui.topCutout(this)
+                val gap = if (hole == null) 0f else hole.width() + 70 * d
+                sideW = (width - gap) / 2 - 18 * d
+            }
+            return sideW
         }
 
         /** Interface text as home draws it: the Strata look uses the mono face, the

@@ -208,3 +208,20 @@ private fun tintValues(p: dev.hex.strata.Pal, ink: Color, s: Float): FloatArray 
     m[18] = 1f
     return m
 }
+
+
+/**
+ * The camera cutout at the top of the screen, in window px, or null. Read off
+ * the window's insets when they have arrived, else off the display itself:
+ * insets read before the window is laid out carry no cutout, and a hole
+ * missed then would stay missed.
+ */
+fun topCutout(v: android.view.View): android.graphics.Rect? {
+    val fromWindow = v.rootWindowInsets?.displayCutout?.boundingRects
+    val rects = fromWindow ?: runCatching {
+        @Suppress("DEPRECATION")
+        val disp = if (android.os.Build.VERSION.SDK_INT >= 30) v.context.display else v.context.getSystemService(android.view.WindowManager::class.java).defaultDisplay
+        disp?.cutout?.boundingRects
+    }.getOrNull()
+    return rects?.filter { it.top < it.height() + 4 }?.minByOrNull { it.top }
+}

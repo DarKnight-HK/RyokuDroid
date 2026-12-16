@@ -645,34 +645,40 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
         T.mono(look, s, c, w, 0.5f).copy(shadow = Shadow(p.bg.c().copy(alpha = 0.8f), blurRadius = 8f))
     val bg = if (cfg.barSolid) Modifier.background(p.bg.c().copy(alpha = 0.85f))
     else Modifier.background(Brush.verticalGradient(listOf(p.bg.c().copy(alpha = 0.55f), p.bg.c().copy(alpha = 0f))))
-    // a punch-hole near either edge: keep the time and the pill clear of it
+    // a punch-hole near either edge: keep the time and the pill clear of it. One in the middle:
+    // the time keeps left of it and the pill right of it, the hole's width left free between
     val view = androidx.compose.ui.platform.LocalView.current
-    val hole = remember(view) {
-        view.rootWindowInsets?.displayCutout?.boundingRects?.firstOrNull { it.top < 10 }?.let { r ->
-            val w = view.width.toFloat().coerceAtLeast(1f)
+    val cut = remember(view) {
+        topCutout(view)?.let { r ->
+            val w = (view.width.takeIf { it > 0 } ?: view.resources.displayMetrics.widthPixels).toFloat()
             when {
-                r.centerX() < w / 3 -> r.right / density to 0f
-                r.centerX() > w * 2 / 3 -> 0f to (w - r.left) / density
-                else -> 0f to 0f
+                r.centerX() < w / 3 -> Triple(r.right / density, 0f, null)
+                r.centerX() > w * 2 / 3 -> Triple(0f, (w - r.left) / density, null)
+                else -> Triple(0f, 0f, r.left / density to (w - r.right) / density)
             }
-        } ?: (0f to 0f)
+        } ?: Triple(0f, 0f, null)
     }
+    val mid = cut.third
     Row(
         modifier.fillMaxWidth().then(bg).statusBarsPadding()
-            .padding(start = maxOf(18f, hole.first + 8f).dp, end = maxOf(18f, hole.second + 8f).dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = maxOf(18f, cut.first + 8f).dp, end = maxOf(18f, cut.second + 8f).dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(Sys.hhmm(now, cfg.hour24), style = t(14f))
-        if (cfg.barDay) {
-            Box(Modifier.padding(horizontal = 8.dp).size(3.dp).background(p.primary.c()))
-            Text("${Sys.weekdayEn[now.dayOfWeek.value - 1]} ${now.dayOfMonth}", style = t(11f, p.fg.c().copy(alpha = 0.7f), FontWeight.Normal), maxLines = 1)
+        // left of a centred hole: the time and day fit what's left of it (the day goes first)
+        Row(if (mid != null) Modifier.width((mid.first - 18f - 10f).dp) else Modifier, verticalAlignment = Alignment.CenterVertically) {
+            Text(Sys.hhmm(now, cfg.hour24), style = t(14f), maxLines = 1, softWrap = false)
+            if (cfg.barDay) {
+                Box(Modifier.padding(horizontal = 8.dp).size(3.dp).background(p.primary.c()))
+                Text("${Sys.weekdayEn[now.dayOfWeek.value - 1]} ${now.dayOfMonth}", style = t(11f, p.fg.c().copy(alpha = 0.7f), FontWeight.Normal), maxLines = 1, overflow = TextOverflow.Clip, softWrap = false)
+            }
         }
         Spacer(Modifier.weight(1f))
         Row(
             Modifier
+                .then(if (mid != null) Modifier.widthIn(max = (mid.second - 18f - 10f).dp) else Modifier)
                 .background(p.bg.c().copy(alpha = 0.45f), CircleShape)
                 .border(1.dp, p.fg.c().copy(alpha = 0.10f), CircleShape)
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = if (mid != null) 8.dp else 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (cfg.barNet) {
@@ -690,8 +696,9 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
                         }
                     }
                 }
-                for (tag in net.ims.sorted()) Text(tag, Modifier.padding(start = 5.dp), style = t(8f, p.fg.c().copy(alpha = 0.75f), FontWeight.Bold))
-                Box(Modifier.padding(horizontal = 8.dp).size(1.dp, 10.dp).background(p.fg.c().copy(alpha = 0.2f)))
+                // beside a centred hole there is no room for the VoLTE / VoWiFi tags: the control center shows them
+                if (mid == null) for (tag in net.ims.sorted()) Text(tag, Modifier.padding(start = 5.dp), style = t(8f, p.fg.c().copy(alpha = 0.75f), FontWeight.Bold))
+                Box(Modifier.padding(horizontal = if (mid != null) 6.dp else 8.dp).size(1.dp, 10.dp).background(p.fg.c().copy(alpha = 0.2f)))
             }
             BatteryGlyph(bat.level, bat.charging, p)
             if (cfg.barPct) Text("${bat.level}", style = t(11f), modifier = Modifier.padding(start = 5.dp))

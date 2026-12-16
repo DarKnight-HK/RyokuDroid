@@ -632,8 +632,7 @@ private fun LivePill(p: Pal, host: LockHost, modifier: Modifier, below: androidx
     val d = LocalDensity.current
     val hole = remember(view) {
         val w = view.rootView.width.takeIf { it > 0 } ?: view.resources.displayMetrics.widthPixels
-        view.rootWindowInsets?.displayCutout?.boundingRects
-            ?.firstOrNull { it.top < it.height() && kotlin.math.abs(it.centerX() - w / 2) < w * 0.12f }
+        topCutout(view)?.takeIf { kotlin.math.abs(it.centerX() - w / 2) < w * 0.12f }
     }
     val around = hole != null && !open
     val pad = with(d) { 4.dp.toPx() }
