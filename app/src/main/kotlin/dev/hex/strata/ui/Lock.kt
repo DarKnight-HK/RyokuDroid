@@ -253,6 +253,8 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                                 host.unlock()
                             } else spring(drag, 0f, -v / (hPx * 0.5f))
                         },
+                        // touch taken mid-swipe: the lock falls back shut, the panel goes to the nearer end
+                        onDragCancel = { if (pulling) spring(pull, if (pull.value > 0.4f) 1f else 0f) else spring(drag, 0f) },
                     )
                 },
         ) {
@@ -320,6 +322,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                                     val v = vt.calculateVelocity().y
                                     spring(pull, if (v > 300 || (v >= -300 && pull.value > 0.4f)) 1f else 0f, v / panelH)
                                 },
+                                onDragCancel = { spring(pull, if (pull.value > 0.4f) 1f else 0f) },
                             )
                         }
                         .noRippleClick { spring(pull, 0f) },

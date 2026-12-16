@@ -176,6 +176,7 @@ fun Drawer(
                 detectVerticalDragGestures(
                     onDragStart = { vt.resetTracking() },
                     onDragEnd = { onHeaderDragEnd(vt.calculateVelocity().y) },
+                    onDragCancel = { onHeaderDragEnd(0f) }, // settles by position: never parked half-way
                 ) { ch, dy -> vt.addPosition(ch.uptimeMillis, ch.position); onHeaderDrag(dy) }
             }.padding(bottom = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

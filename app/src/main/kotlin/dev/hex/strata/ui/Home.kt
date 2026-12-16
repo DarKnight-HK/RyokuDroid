@@ -370,6 +370,12 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                         if (open && sheet.value < 1) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         settle(if (open) 1f else 0f, -v / (hPx * 0.6f))
                     },
+                    // the system took the touch mid-drag (a gesture, a dialog): never leave a sheet half-way
+                    onDragCancel = {
+                        if (dragDir > 0) ccTo(if (cc.value > 0.5f) 1f else 0f, 0f)
+                        else settle(if (sheet.value > 0.5f) 1f else 0f)
+                        dragDir = 0
+                    },
                 )
             },
     ) {
