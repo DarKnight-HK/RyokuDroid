@@ -255,8 +255,9 @@ class BarService : AccessibilityService() {
             val reached = bar?.visibility != View.VISIBLE || System.currentTimeMillis() - topTouchAt < 1500
             when {
                 !reached || LockOverlay.showing -> if (CcOverlay.showing) takeFocus(0)
-                HomeActivity.front != null -> HomeActivity.front?.pullCc()
+                // on home too it's the overlay panel: it sits above the stock shade and hides it while it collapses
                 CcOverlay.showing -> takeFocus(0)
+                HomeActivity.front != null -> { if (CcOverlay.open(this, false)) ccOver = fg; takeFocus(0) }
                 else -> { openCc(); takeFocus(0) }
             }
             return

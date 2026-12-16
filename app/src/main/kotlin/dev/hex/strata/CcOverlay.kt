@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,7 +86,13 @@ object CcOverlay {
                 }
             }
             // opaque early, so the stock shade collapsing underneath never shows through
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (a.value / 0.3f).coerceAtMost(1f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }.background(p.bg.c()).noRippleClick { close() })
+            // the blurred wallpaper with its tint baked in, like home's own panel; plain ground until it loads
+            val backdrop by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, cfg.blur, cfg.pal.bg, cfg.bundled) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { backdrop(cfg.blur, cfg.bundled, cfg.pal.bg) }
+            }
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (a.value / 0.3f).coerceAtMost(1f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }.background(p.bg.c()).noRippleClick { close() }) {
+                backdrop?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+            }
             // built once and kept while the window is parked: a pull never waits for a first composition
             val open by remember { derivedStateOf { a.value > 0f } }
             Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - a.value) * size.height }) {
@@ -98,4 +106,16 @@ object CcOverlay {
             }
         }
     }
+
+    private fun backdrop(path: String?, bundled: Boolean, bg: Int): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
+        val b = when {
+            path != null && java.io.File(path).exists() -> android.graphics.BitmapFactory.decodeFile(path)
+            bundled -> BarService.instance?.assets?.open("wall/blur.jpg")?.use { android.graphics.BitmapFactory.decodeStream(it) }
+            else -> null
+        } ?: return null
+        val out = b.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+        android.graphics.Canvas(out).drawColor(androidx.compose.ui.graphics.Color(bg).copy(alpha = 0.55f).toArgb())
+        out.prepareToDraw()
+        out.asImageBitmap()
+    }.getOrNull()
 }
