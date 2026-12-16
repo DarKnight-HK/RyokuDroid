@@ -141,10 +141,30 @@ object Sw {
             "wifi" to (Settings.Global.getInt(cr, "wifi_on", 0) > 0),
             "bt" to (Settings.Global.getInt(cr, Settings.Global.BLUETOOTH_ON, 0) > 0),
             "location" to runCatching { c.getSystemService(android.location.LocationManager::class.java).isLocationEnabled }.getOrDefault(false),
+            "hotspot" to apOn(c),
             "saver" to c.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode,
             "dark" to (c.getSystemService(android.app.UiModeManager::class.java).nightMode == android.app.UiModeManager.MODE_NIGHT_YES),
             "secure" to (c.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == android.content.pm.PackageManager.PERMISSION_GRANTED),
         )
+    }
+
+    /**
+     * Hotspot on: the system's sticky broadcast where it still sends one (13 = enabled,
+     * 12 = enabling), else a soft-AP interface (ap0, swlan0, softap0) up with an IPv4
+     * address. Neither needs a permission or a hidden API.
+     */
+    fun apOn(c: Context): Boolean {
+        val sticky = runCatching {
+            c.registerReceiver(null, android.content.IntentFilter("android.net.wifi.WIFI_AP_STATE_CHANGED"))?.getIntExtra("wifi_state", 0)
+        }.getOrNull()
+        if (sticky in 12..13) return true
+        return runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.asSequence()?.any { i ->
+                val n = i.name
+                (n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap")) && i.isUp &&
+                    i.inetAddresses.asSequence().any { it is java.net.Inet4Address }
+            } == true
+        }.getOrDefault(false)
     }
 
     private fun dataOn(c: Context): Boolean = runCatching {
@@ -252,7 +272,10 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
     var order by remember { mutableStateOf(Store.ccTiles) }
     var editing by remember { mutableStateOf(false) }
     // each open reads the switches fresh and leaves any half-done edit
-    LaunchedEffect(open) { if (open) states = Sw.states(ctx) else editing = false }
+    // read off the main thread: binder calls and an interface scan would cost the pull its first frames
+    LaunchedEffect(open) {
+        if (open) states = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sw.states(ctx) } else editing = false
+    }
     val dnd by Notifs.dnd.collectAsState()
     val net by Sys.net.collectAsState()
     fun st(k: String) = states[k] ?: false
@@ -267,7 +290,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
     fun open(name: String) { onClose(); Sw.panel(ctx, name) }
 
     val on = mapOf("wifi" to (st("wifi") || net.kind == "wifi"), "bt" to st("bt"), "location" to st("location"), "data" to st("data"), "airplane" to st("airplane"), "torch" to Torch.lit, "dnd" to dnd, "rotate" to st("rotate"),
-        "night" to st("night"), "saver" to st("saver"), "dark" to st("dark"))
+        "night" to st("night"), "hotspot" to st("hotspot"), "saver" to st("saver"), "dark" to st("dark"))
     val tap: Map<String, () -> Unit> = mapOf(
         "wifi" to { open("internet") },
         "data" to { sys("tile:mobile data|data") },
@@ -277,7 +300,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
         "dnd" to { if (Notifs.access(ctx)) Notifs.setDnd(!dnd) else open("notifAccess") },
         "rotate" to { if (Sw.rotate(ctx, !st("rotate"))) flip("rotate") else open("write") },
         "night" to { if (st("secure") && Sw.night(ctx, !st("night"))) flip("night") else sys("tile:night light|night|eye") },
-        "hotspot" to { open("hotspot") },
+        "hotspot" to { sys("tile:hotspot|tethering|mobile hotspot") },
         "location" to { open("location") },
         "record" to { sys("tile:screen record|record") },
         "shot" to { sys("screenshot") },

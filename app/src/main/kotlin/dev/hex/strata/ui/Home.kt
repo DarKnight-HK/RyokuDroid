@@ -399,6 +399,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         // workspaces
         HorizontalPager(
             state = pager,
+            // neighbours stay composed: a swipe slides a built page in instead of building it mid-gesture
+            beyondViewportPageCount = 1,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 48.dp, bottom = 200.dp)
@@ -430,7 +432,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                 },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            WorkspaceBar(pages, pager.currentPage, p, lists.ws.size < 5, { scope.launch { pager.animateScrollToPage(it) } }, lists::addWorkspace, es)
+            // the page is read inside the bar: a page change recomposes the bar, not the whole home
+            WorkspaceBar(pages, { pager.currentPage }, p, lists.ws.size < 5, { scope.launch { pager.animateScrollToPage(it) } }, lists::addWorkspace, es)
             Spacer(Modifier.height(8.dp))
             Dock(
                 cfg, lists.pinned.mapNotNull { byPkg[it] }, ::launch, { menu(it) }, es,
@@ -702,8 +705,9 @@ fun SignalBars(level: Int, color: androidx.compose.ui.graphics.Color, h: android
 
 /** hyprland-style workspace switcher, above the dock. */
 @Composable
-private fun WorkspaceBar(pages: Int, current: Int, p: Pal, canAdd: Boolean, go: (Int) -> Unit, add: () -> Unit, es: EditState) {
+private fun WorkspaceBar(pages: Int, currentOf: () -> Int, p: Pal, canAdd: Boolean, go: (Int) -> Unit, add: () -> Unit, es: EditState) {
     val look = LocalLook.current
+    val current = currentOf()
     Row(
         Modifier.background(p.bg.c().copy(alpha = 0.38f), RoundedCornerShape(8.dp)).padding(start = 4.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
