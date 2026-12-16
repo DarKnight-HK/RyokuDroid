@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: the same set to the encrypted cloud backup and to a new phone. -->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <include domain="sharedpref" path="strata.xml" />
+        <include domain="sharedpref" path="walls.xml" />
+        <include domain="file" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="strata.xml" />
+        <include domain="sharedpref" path="walls.xml" />
+        <include domain="file" path="." />
+    </device-transfer>
+</data-extraction-rules>

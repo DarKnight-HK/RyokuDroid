@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older: settings, vault and the wallpaper files; caches (cache dir) are never backed up. -->
+<full-backup-content>
+    <include domain="sharedpref" path="strata.xml" />
+    <include domain="sharedpref" path="walls.xml" />
+    <include domain="file" path="." />
+</full-backup-content>

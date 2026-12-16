@@ -250,4 +250,65 @@ object Store {
             runCatching { JSONObject(raw).let { o -> o.keys().asSequence().associateWith { o.getInt(it) } } }.getOrNull()
         } ?: emptyMap()
         set(v) = p.edit().putString("freq", JSONObject(v).toString()).apply()
+
+    // ---------------------------------------------------------- export / import
+
+    /**
+     * Everything that makes the setup yours, as one zip the user keeps wherever they like:
+     * settings, dock, workspaces, launch counts, tile order, and every file the settings point
+     * at (wallpaper, cutout, backdrop, app pictures). The vault and the hidden list stay out:
+     * a file anyone can open must not say what is hidden or hold the secret's hash.
+     */
+    fun export(out: java.io.OutputStream) {
+        flush()
+        val o = JSONObject()
+            .put("format", 1)
+            .put("dir", app.filesDir.absolutePath)
+        for (k in listOf("cfg", "ws", "freq", "pinned", "recent", "ccTiles")) p.getString(k, null)?.let { o.put(k, it) }
+        java.util.zip.ZipOutputStream(out).use { z ->
+            z.putNextEntry(java.util.zip.ZipEntry("strata.json")); z.write(o.toString().toByteArray()); z.closeEntry()
+            val root = app.filesDir
+            // only what the settings point at: no stale copies, no libraries' own files
+            val said = listOf("cfg", "ws", "pinned", "recent", "ccTiles").mapNotNull { p.getString(it, null) }.joinToString("\n").replace("\\/", "/")
+            root.walkTopDown().filter { it.isFile && said.contains(it.absolutePath) }.forEach { f ->
+                z.putNextEntry(java.util.zip.ZipEntry("files/" + f.relativeTo(root).invariantSeparatorsPath))
+                f.inputStream().use { it.copyTo(z) }
+                z.closeEntry()
+            }
+        }
+    }
+
+    /** Reads a zip made by [export]; returns an error line, or null. The vault and hidden list are left as they are. */
+    fun import(input: java.io.InputStream): String? = runCatching {
+        val root = app.filesDir.canonicalFile
+        var meta: JSONObject? = null
+        java.util.zip.ZipInputStream(input).use { z ->
+            while (true) {
+                val e = z.nextEntry ?: break
+                when {
+                    e.name == "strata.json" -> meta = JSONObject(z.readBytes().decodeToString())
+                    e.name.startsWith("files/") && !e.isDirectory -> {
+                        // never outside our own files, whatever the zip says
+                        val dest = java.io.File(root, e.name.removePrefix("files/")).canonicalFile
+                        if (!dest.path.startsWith(root.path + java.io.File.separator)) continue
+                        dest.parentFile?.mkdirs()
+                        dest.outputStream().use { z.copyTo(it) }
+                    }
+                }
+            }
+        }
+        val m = meta ?: return "not a Strata backup"
+        val old = m.optString("dir")
+        val e = p.edit()
+        for (k in listOf("cfg", "ws", "freq", "pinned", "recent", "ccTiles")) {
+            if (!m.has(k)) continue
+            // file paths in the settings point into the old install's folder: move them to this one
+            var v = m.getString(k)
+            if (old.isNotEmpty() && old != root.path) v = v.replace(old.replace("/", "\\/"), root.path.replace("/", "\\/")).replace(old, root.path)
+            e.putString(k, v)
+        }
+        e.commit()
+        p.getString("cfg", null)?.let { raw -> _cfg.value = Cfg.fromJson(JSONObject(raw)) }
+        null
+    }.getOrElse { it.message ?: "import failed" }
 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
@@ -89,6 +90,7 @@ private val pages = listOf(
     PageInfo("bar", Icons.Rounded.SpaceBar, "Status bar & control center", "What the top bar shows, Strata bar everywhere"),
     PageInfo("drawer", Icons.Rounded.GridView, "App drawer", "List or grid, tabs, frequent apps, A–Z"),
     PageInfo("icons", Icons.Rounded.Apps, "Icons", "Shape, colour, style and size"),
+    PageInfo("backup", Icons.Outlined.Backup, "Backup", "Save your setup to a file, or restore it"),
 )
 
 /** 設定 — every knob, live. */
@@ -199,6 +201,7 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
                 s.Toggle("A–Z strip", "slide along it to jump to a letter", c.drawerLetters) { put(c.copy(drawerLetters = it)) }
             }
             "icons" -> IconsPage(c, s) { n -> put(n) }
+            "backup" -> BackupPage(s)
         }
     }
 }
@@ -532,4 +535,54 @@ internal fun lastGlyph(typed: String, old: String): String {
     val b = java.text.BreakIterator.getCharacterInstance().apply { setText(typed) }
     val parts = buildList { var a = b.first(); var e = b.next(); while (e != java.text.BreakIterator.DONE) { add(typed.substring(a, e)); a = e; e = b.next() } }
     return parts.lastOrNull { it != old && it.isNotBlank() } ?: parts.first()
+}
+
+
+/** Save the whole setup to a file the user keeps (it outlives an uninstall), or bring one back. */
+@Composable
+private fun BackupPage(s: Ui) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<String?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        status = "saving…"
+        scope.launch {
+            status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { Store.export(it) }; "saved" }.getOrElse { "could not save: ${it.message}" }
+            }
+        }
+    }
+    val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        status = "restoring…"
+        scope.launch {
+            val err = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openInputStream(uri)!!.use { Store.import(it) } }.getOrElse { it.message ?: "could not read it" }
+            }
+            if (err != null) { status = err; return@launch }
+            status = "restored · restarting"
+            kotlinx.coroutines.delay(600)
+            // every screen reads its lists at start: begin again from home
+            ctx.startActivity(android.content.Intent(ctx, dev.hex.strata.HomeActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+    }
+    s.Section("backup") {
+        s.Action("save backup", "settings, dock, workspaces, wallpaper and cutout, app pictures · not the vault or hidden apps") {
+            save.launch("strata-backup-${java.time.LocalDate.now()}.zip")
+        }
+        s.Action("restore backup", "from a file saved here; the vault and hidden apps stay as they are") {
+            load.launch(arrayOf("application/zip", "application/octet-stream"))
+        }
+    }
+    status?.let { Text(it, Modifier.padding(horizontal = 28.dp, vertical = 4.dp), style = T.sans(14f, LocalPal.current.primary.c())) }
+    s.Section("google backup") {
+        Text(
+            "Android also keeps Strata in your Google backup, vault included, encrypted with your screen lock. " +
+                "It restores when Strata is reinstalled on a phone signed in to the same account.",
+            Modifier.padding(horizontal = 20.dp, vertical = 14.dp), style = T.sans(13f, LocalPal.current.muted.c()),
+        )
+    }
 }
