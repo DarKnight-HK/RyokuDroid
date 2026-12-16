@@ -275,6 +275,7 @@ fun CropScreen(close: () -> Unit) {
     val p = c0.pal
     val look = LocalLook.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     var x by remember { mutableDoubleStateOf(c0.wallX) }
     var y by remember { mutableDoubleStateOf(c0.wallY) }
     var zoom by remember { mutableDoubleStateOf(c0.wallZoom) }
@@ -296,7 +297,7 @@ fun CropScreen(close: () -> Unit) {
         // alignment runs -1..1 across the part that hangs off screen: one px of drag is 2/overflow
         fun per(screen: Float, side: Float, cover: Float): Float { val over = side * cover - screen; return if (over < 1) 0f else 2 / over }
         Box(
-            Modifier.fillMaxSize().pointerInput(Unit) {
+            Modifier.fillMaxSize().pointerInput(sw, sh, img) {
                 detectTransformGestures { _, pan, k, _ ->
                     zoom = (zoom * k).coerceIn(1.0, 3.0)
                     val (iw, ih) = img ?: (sw to sh)
@@ -320,9 +321,10 @@ fun CropScreen(close: () -> Unit) {
                 .background(p.bg.c().copy(alpha = 0.8f), RoundedCornerShape(T.radius(look))).padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            EditTool("戻", "reset", p) { x = 0.0; y = 0.0; zoom = 1.0 }
+            EditTool("戻", "reset", p) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); x = 0.0; y = 0.0; zoom = 1.0 }
             EditTool("消", "cancel", p, onTap = close)
             EditTool("完", "done", p, strong = true) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 scope.launch { Store.set(Store.cfg.value.copy(wallX = x, wallY = y, wallZoom = zoom)); close() }
             }
         }
