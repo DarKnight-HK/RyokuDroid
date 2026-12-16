@@ -192,6 +192,7 @@ private fun Wallhaven(p: Pal, have: Set<String>, pick: (Hit) -> Unit) {
     val scope = rememberCoroutineScope()
     val hits = remember { mutableStateListOf<Hit>() }
     var q by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf("toplist") }
     var page by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(false) }
     var end by remember { mutableStateOf(false) }
@@ -205,7 +206,7 @@ private fun Wallhaven(p: Pal, have: Set<String>, pick: (Hit) -> Unit) {
             // SFW only; wallhaven's SFW still lets suggestive art through, so those tags are excluded too
             val params = mapOf(
                 "q" to "$q $CLEAN".trim(), "categories" to "110", "purity" to "100", "ratios" to "portrait",
-                "atleast" to "1080x2160", "sorting" to if (q.isEmpty()) "toplist" else "relevance", "page" to "$page",
+                "atleast" to "1080x2160", "sorting" to if (q.isNotEmpty() && sort == "toplist") "relevance" else sort, "page" to "$page",
             ).entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
             runCatching {
                 val body = withContext(Dispatchers.IO) { String(get("https://wallhaven.cc/api/v1/search?$params")) }
@@ -213,7 +214,7 @@ private fun Wallhaven(p: Pal, have: Set<String>, pick: (Hit) -> Unit) {
                 if (data.length() == 0) end = true
                 for (i in 0 until data.length()) {
                     val d = data.getJSONObject(i)
-                    if (d.optString("purity") == "sfw") hits += Hit(d.getString("id"), d.getJSONObject("thumbs").getString("small"), d.getString("path"), d.optString("resolution"))
+                    if (d.optString("purity") == "sfw" && hits.none { it.id == d.getString("id") }) hits += Hit(d.getString("id"), d.getJSONObject("thumbs").getString("small"), d.getString("path"), d.optString("resolution"))
                 }
                 page++
             }.onFailure { error = it.message }
@@ -239,6 +240,19 @@ private fun Wallhaven(p: Pal, have: Set<String>, pick: (Hit) -> Unit) {
                 BasicTextField(
                     q, { q = it }, Modifier.fillMaxWidth(), singleLine = true, textStyle = T.mono(look, 13f, p.fg.c()), cursorBrush = SolidColor(p.primary.c()),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { search() }),
+                )
+            }
+        }
+        Row(Modifier.padding(top = 8.dp)) {
+            for ((k, name) in listOf("toplist" to "TOP", "hot" to "HOT", "random" to "RANDOM", "date_added" to "LATEST")) {
+                val on = sort == k
+                Text(
+                    name,
+                    Modifier.padding(end = 6.dp).clip(RoundedCornerShape(T.radius(look) - 2.dp))
+                        .background(p.primary.c().copy(alpha = if (on) T.selectedFill else 0.04f))
+                        .border(1.dp, if (on) p.primary.c() else p.muted.c().copy(alpha = 0.3f), RoundedCornerShape(T.radius(look) - 2.dp))
+                        .noRippleClick { if (!on) { sort = k; search() } }.padding(horizontal = 10.dp, vertical = 6.dp),
+                    style = T.eyebrow(look, if (on) p.fg.c() else p.muted.c(), 0.85f),
                 )
             }
         }

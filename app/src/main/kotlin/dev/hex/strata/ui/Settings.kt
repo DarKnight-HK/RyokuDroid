@@ -193,19 +193,78 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
                 s.Toggle("frequent apps", "the apps you open most, first", c.drawerFrequent) { put(c.copy(drawerFrequent = it)) }
                 s.Toggle("A–Z strip", "slide along it to jump to a letter", c.drawerLetters) { put(c.copy(drawerLetters = it)) }
             }
-            "icons" -> {
-                s.Section("shape") { s.Segments(IconShape.entries, c.iconShape) { put(c.copy(iconShape = it)) } }
-                s.Section("style") {
-                    s.Segments(IconStyle.entries, c.iconStyle) { put(c.copy(iconStyle = it)) }
-                    if (c.iconStyle != IconStyle.original) {
-                        s.Segments(listOf("accent", "second", "soft"), c.iconColor) { put(c.copy(iconColor = it)) }
-                        if (c.iconStyle == IconStyle.tinted) s.Slider("tint", c.iconTint.coerceIn(0.1, 1.0), 0.1, 1.0, "${(c.iconTint * 100).toInt()}%") { put(c.copy(iconTint = it)) }
+            "icons" -> IconsPage(c, s) { n -> put(n) }
+        }
+    }
+}
+
+/** Icons: a live preview of your own apps, shapes drawn as shapes, colours as swatches. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IconsPage(c: Cfg, s: Ui, put: (Cfg) -> Unit) {
+    val p = c.pal
+    val all by dev.hex.strata.Apps.all.collectAsState()
+    // your dock first: those are the icons you look at most
+    val sample = remember(all) {
+        val pinned = Store.pins
+        (all.filter { it.pkg in pinned } + all).distinctBy { it.pkg }.take(5)
+    }
+    if (sample.isNotEmpty()) Row(
+        Modifier.padding(bottom = 20.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(lerpColorC(p.bg.c(), p.fg.c(), 0.05f)).padding(vertical = 20.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) { for (a in sample) AppIcon(a, 48.dp) }
+
+    s.Section("shape") {
+        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+            for (sh in IconShape.entries) {
+                val on = c.iconShape == sh
+                Column(Modifier.noRippleClick { put(c.copy(iconShape = sh)) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp))
+                            .background(if (on) p.primary.c().copy(alpha = 0.16f) else p.fg.c().copy(alpha = 0.05f))
+                            .border(1.5.dp, if (on) p.primary.c() else Color.Transparent, RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val shape: androidx.compose.ui.graphics.Shape = when (sh) {
+                            IconShape.system -> RoundedCornerShape(30)
+                            IconShape.circle -> CircleShape
+                            IconShape.squircle -> RoundedCornerShape(38)
+                            IconShape.rounded -> RoundedCornerShape(24)
+                            IconShape.square -> RoundedCornerShape(6)
+                        }
+                        Box(Modifier.size(24.dp).clip(shape).background(if (on) p.primary.c() else p.muted.c()))
                     }
-                    s.Slider("size", c.iconScale, 0.8, 1.25, "${(c.iconScale * 100).toInt()}%") { put(c.copy(iconScale = it)) }
-                    s.Label("Long-press an app to rename it or give it a picture.")
+                    Spacer(Modifier.height(6.dp))
+                    Text(sh.name.replaceFirstChar { it.uppercase() }, style = T.sans(12f, if (on) p.fg.c() else p.muted.c(), if (on) FontWeight.SemiBold else FontWeight.Normal))
                 }
             }
         }
+    }
+    s.Section("style") {
+        s.Segments(IconStyle.entries, c.iconStyle) { put(c.copy(iconStyle = it, iconTint = if (it == IconStyle.tinted) 1.0 else c.iconTint)) }
+        s.Label(when (c.iconStyle) {
+            IconStyle.original -> "Each app's own colours."
+            IconStyle.themed -> "One colour from your wallpaper, like Android's themed icons. Apps without a themed glyph get tinted."
+            IconStyle.tinted -> "The whole icon washed in your wallpaper's colour."
+            IconStyle.grey -> "Black and white."
+        })
+        // the wallpaper's colours first, then fixed ones; picking one while icons are in their own colours makes them themed
+        FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for ((k, name) in listOf("accent" to "Wallpaper", "second" to "Second", "soft" to "Soft", "#FFFFFF" to "White", "#FF8A80" to "Coral",
+                "#FFD27F" to "Amber", "#8DE0B5" to "Mint", "#82B1FF" to "Sky", "#C9A7FF" to "Lilac")) {
+                val on = c.iconColor == k
+                Column(Modifier.noRippleClick {
+                    put(c.copy(iconColor = k, iconStyle = if (c.iconStyle == IconStyle.original || c.iconStyle == IconStyle.grey) IconStyle.themed else c.iconStyle))
+                }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(34.dp).background(Color(c.copy(iconColor = k).iconInk(p)), CircleShape).border(2.5.dp, if (on) p.fg.c() else Color.Transparent, CircleShape))
+                    Spacer(Modifier.height(4.dp))
+                    Text(name, style = T.sans(11f, if (on) p.fg.c() else p.muted.c()))
+                }
+            }
+        }
+        if (c.iconStyle == IconStyle.tinted) s.Slider("tint", c.iconTint.coerceIn(0.1, 1.0), 0.1, 1.0, "${(c.iconTint * 100).toInt()}%") { put(c.copy(iconTint = it)) }
+        s.Slider("size", c.iconScale, 0.8, 1.25, "${(c.iconScale * 100).toInt()}%") { put(c.copy(iconScale = it)) }
+        s.Label("Long-press any app to rename it or give it a picture of your own.")
     }
 }
 
@@ -377,9 +436,9 @@ internal class Ui(val p: Pal) {
                 Text(label, style = T.sans(14f, p.muted.c()))
             }
             Slider(
-                live.coerceIn(min.toFloat(), max.toFloat()), { live = it },
+                // applied as it moves, so the preview follows the thumb; the store saves once it settles
+                live.coerceIn(min.toFloat(), max.toFloat()), { live = it; on(it.toDouble()) },
                 valueRange = min.toFloat()..max.toFloat(),
-                onValueChangeFinished = { on(live.toDouble()) },
                 colors = SliderDefaults.colors(thumbColor = p.primary.c(), activeTrackColor = p.primary.c(), inactiveTrackColor = p.primary.c().copy(alpha = 0.18f)),
             )
         }

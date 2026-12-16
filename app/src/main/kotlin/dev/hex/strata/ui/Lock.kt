@@ -462,6 +462,11 @@ private fun LockPanel(p: Pal, modifier: Modifier, close: () -> Unit) {
     var rotate by remember { mutableStateOf(Settings.System.getInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1) }
     var bright by remember { mutableFloatStateOf(Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f) }
     var auto by remember { mutableStateOf(Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) == 1) }
+    val dnd by dev.hex.strata.Notifs.dnd.collectAsState()
+    val dndOk = remember { dev.hex.strata.Notifs.access(ctx) }
+    // night light can only be switched directly with the adb-granted permission; the fallback opens a screen
+    val nightOk = remember { ctx.checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == android.content.pm.PackageManager.PERMISSION_GRANTED }
+    var night by remember { mutableStateOf(Settings.Secure.getInt(ctx.contentResolver, "night_display_activated", 0) == 1) }
 
     @Composable
     fun RowScope.tile(glyph: String, label: String, on: Boolean, tap: () -> Unit) = Column(
@@ -475,7 +480,7 @@ private fun LockPanel(p: Pal, modifier: Modifier, close: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(glyph, style = T.mono(look, 18f, if (on) p.bg.c() else p.fg.c()))
+        Text(glyph, style = T.mono(look, 18f, if (on) p.bg.c() else p.fg.c()).copy(fontFamily = Fonts.mono))
         Spacer(Modifier.height(4.dp))
         Text(T.label(look, label), maxLines = 1, style = T.caption(look, if (on) p.bg.c() else p.muted.c(), 0.8f))
     }
@@ -484,16 +489,27 @@ private fun LockPanel(p: Pal, modifier: Modifier, close: () -> Unit) {
         modifier
             .fillMaxWidth()
             .background(p.bg.c().copy(alpha = 0.94f))
-            .pointerInput(Unit) { detectVerticalDragGestures { ch, _ -> ch.consume() } }
+            // pushed back up, it closes; nothing underneath gets the drag
+            .pointerInput(Unit) {
+                var pulled = 0f
+                detectVerticalDragGestures(onDragStart = { pulled = 0f }) { ch, dy ->
+                    ch.consume(); pulled += dy
+                    if (pulled < -40.dp.toPx()) { pulled = 0f; close() }
+                }
+            }
             .statusBarsPadding()
             .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
     ) {
         Row {
             if (torchId != null) tile("󰛨", "torch", torch) { runCatching { cam.setTorchMode(torchId, !torch) } }
-            if (canWrite) tile("󰑵", "rotate", rotate) {
-                rotate = !rotate
-                Settings.System.putInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (rotate) 1 else 0)
+            tile("󰑵", "rotate", rotate) {
+                if (canWrite) {
+                    rotate = !rotate
+                    Settings.System.putInt(ctx.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (rotate) 1 else 0)
+                }
             }
+            if (dndOk) tile("󰂛", "silence", dnd) { dev.hex.strata.Notifs.setDnd(!dnd) }
+            if (nightOk) tile("󰖔", "night", night) { if (dev.hex.strata.ui.Sw.night(ctx, !night)) night = !night }
         }
         // only when brightness may already be written: asking opens a settings screen, no place on the lock
         if (canWrite) {
@@ -502,7 +518,7 @@ private fun LockPanel(p: Pal, modifier: Modifier, close: () -> Unit) {
                 Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.55f), RoundedCornerShape(T.radius(look))).padding(horizontal = 14.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("󰃟", style = T.mono(look, 16f, p.primary.c()))
+                Text("󰃟", style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
                 Slider(
                     bright, {
                         bright = it

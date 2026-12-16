@@ -73,6 +73,7 @@ class HomeActivity : ComponentActivity(), HomeHost {
 
     override fun onStop() {
         super.onStop()
+        Store.flush()
         Sys.stop()
         Parallax.stop() // no sensor, no timers while another app is up
     }
@@ -101,5 +102,5 @@ class HomeActivity : ComponentActivity(), HomeHost {
 
     override fun editLock() = LockActivity.open(this, edit = true)
 
-    override fun settings() = startActivity(android.content.Intent(this, SettingsActivity::class.java))
+    override fun settings(sub: String?) = startActivity(android.content.Intent(this, SettingsActivity::class.java).putExtra("sub", sub).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
 }

@@ -46,6 +46,7 @@ object Sys {
         override fun run() {
             val n = LocalDateTime.now()
             _now.value = n.withSecond(0).withNano(0)
+            refreshNet() // signal strength moves without any network callback: read it each minute too
             main.postDelayed(this, (60 - n.second) * 1000L - n.nano / 1_000_000 + 5)
         }
     }
@@ -77,7 +78,16 @@ object Sys {
         override fun onLost(n: Network) = refreshNet()
     }
 
+    // SIM and IMS queries are binder calls: off the main thread, and a burst of callbacks reads once
+    private val netH by lazy { Handler(android.os.HandlerThread("strata-net").apply { start() }.looper) }
+    private val netJob = Runnable { readNet() }
     fun refreshNet() {
+        if (!::app.isInitialized) return
+        netH.removeCallbacks(netJob)
+        netH.postDelayed(netJob, 80)
+    }
+
+    private fun readNet() {
         val cm = app.getSystemService(ConnectivityManager::class.java)
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         val air = Settings.Global.getInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1
@@ -105,7 +115,7 @@ object Sys {
         app.registerReceiver(alarmRx, IntentFilter(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED))
         readAlarm()
         runCatching { app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCb, main) }
-        main.post { refreshNet() }
+        refreshNet()
     }
 
     /** That window went away. */

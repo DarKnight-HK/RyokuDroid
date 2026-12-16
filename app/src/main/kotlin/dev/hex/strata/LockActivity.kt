@@ -49,6 +49,7 @@ class LockActivity : ComponentActivity(), LockHost {
 
     override fun onStop() {
         super.onStop()
+        Store.flush()
         Sys.stop()
         Parallax.stop()
     }
@@ -68,7 +69,7 @@ class LockActivity : ComponentActivity(), LockHost {
     override fun preview() = open(this, edit = false)
 
     /** The wallpaper picker arrives with the settings pages. */
-    override fun walls() {}
+    override fun walls() = startActivity(android.content.Intent(this, SettingsActivity::class.java).putExtra("sub", "walls").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK))
 
     /** Exit with no animation, like the lock it stands for. */
     private fun leave() {

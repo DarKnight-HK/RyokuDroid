@@ -344,6 +344,7 @@ private fun HiddenApps(p: Pal, launch: (App) -> Unit, manage: () -> Unit) {
     Column(Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().navigationBarsPadding().padding(18.dp)) {
         Header(p, "VAULT · ${apps.size}") { Chip(p, "設") { manage() } }
         if (apps.isEmpty()) Text("nothing hidden · 設 → hide apps, or long-press an app → 隠", style = T.mono(look, 12f, p.muted.c()))
+        else Text("tap to open · long-press to put back in the drawer", Modifier.padding(bottom = 14.dp), style = T.mono(look, 11f, p.muted.c()))
         LazyVerticalGrid(GridCells.Fixed(4), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             items(apps, key = { it.pkg }) { a ->
                 var menu by remember { mutableStateOf(false) }

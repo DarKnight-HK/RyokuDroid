@@ -68,8 +68,8 @@ interface HomeHost {
     fun lock()
     /** The lock screen editor. */
     fun editLock()
-    /** Settings. */
-    fun settings()
+    /** Settings, or straight into one of its screens ("walls", "crop"). */
+    fun settings(sub: String? = null)
     /** The vault, after its gesture. */
     fun vault()
 }
@@ -423,6 +423,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                         scope.launch { pager.animateScrollToPage(0) }
                         sheets.show { WidgetGallery(home = true) { id -> sheets.close(); addWidget(scope, es, id) } }
                     }
+                    EditTool("壁", "wallpaper", p, modifier = Modifier.weight(1f)) { exitEdit(); host.settings("walls") }
+                    EditTool("切", "crop", p, modifier = Modifier.weight(1f)) { exitEdit(); host.settings("crop") }
                     EditTool("錠", "lock", p, modifier = Modifier.weight(1f)) { exitEdit(); host.editLock() }
                     EditTool("設", "settings", p, modifier = Modifier.weight(1f)) { exitEdit(); host.settings() }
                     EditTool("完", "done", p, strong = true, modifier = Modifier.weight(1f)) { exitEdit() }

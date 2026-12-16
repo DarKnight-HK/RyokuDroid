@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -63,10 +64,27 @@ object Store {
     }
 
     suspend fun set(c: Cfg, recolor: Boolean = false) {
-        val v = if (recolor) c.copy(pal = resolvePal(c)) else c
-        _cfg.value = v
-        p.edit().putString("cfg", v.toJson().toString()).apply()
+        _cfg.value = c
+        save()
+        if (recolor) {
+            // the palette lands on whatever is current by then, so a toggle flipped meanwhile isn't undone
+            val pal = resolvePal(c)
+            _cfg.value = _cfg.value.copy(pal = pal)
+            save()
+        }
     }
+
+    // writes are coalesced: a slider dragged or a field typed into saves once it settles, off the main thread
+    private val io = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private var pending: kotlinx.coroutines.Job? = null
+    private fun save() {
+        pending?.cancel()
+        pending = io.launch { kotlinx.coroutines.delay(300); write() }
+    }
+    private fun write() { p.edit().putString("cfg", _cfg.value.toJson().toString()).apply() }
+
+    /** Write now (leaving a screen, going to the background). */
+    fun flush() { if (pending?.isActive == true) { pending?.cancel(); write() } }
 
     /** Show a value while a slider moves, without writing it: [set] saves on release. */
     fun preview(c: Cfg) { _cfg.value = c }
@@ -95,7 +113,12 @@ object Store {
 
     /** Brightness of the wallpaper on the 40×10 depth grid (perceptual L*), plus its aspect. */
     suspend fun lumGrid(bytes: ByteArray): List<Double> = withContext(Dispatchers.Default) {
-        val full = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        // decoded near the 60 px it's sampled at: a 4K wall at full size is 30+ MB for nothing
+        val probe = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, probe)
+        var k = 1
+        while (probe.outWidth / (k * 2) >= 240) k *= 2
+        val full = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = k })
         val w = 60
         val h = maxOf(1, full.height * w / full.width)
         val img = Bitmap.createScaledBitmap(full, w, h, true)
