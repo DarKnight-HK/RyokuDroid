@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -88,7 +89,7 @@ private fun Thumb(src: String, selected: Boolean, p: Pal, have: Boolean = false,
     ) {
         img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         if (have || selected) Text(
-            if (selected) "使用中" else "✓",
+            if (selected) T.k(LocalLook.current, "使用中", "in use") else "✓",
             Modifier.align(Alignment.TopEnd).padding(6.dp).background(p.bg.c().copy(alpha = 0.75f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
             style = T.mono(LocalLook.current, 10f, p.primary.c()),
         )
@@ -141,8 +142,12 @@ fun WallsScreen(close: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().navigationBarsPadding().padding(14.dp, 10.dp, 14.dp, 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Mark("壁", p.primary.c(), 24f)
-            Spacer(Modifier.width(12.dp))
+            androidx.compose.material3.Icon(
+                androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+                Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape).noRippleClick { close() }.padding(12.dp),
+                tint = p.fg.c(),
+            )
+            if (look.kanji) { Mark("壁", p.primary.c(), 24f); Spacer(Modifier.width(12.dp)) }
             Text("WALLPAPERS", style = T.eyebrow(look, p.muted.c(), 1.2f))
             Spacer(Modifier.weight(1f))
             for ((i, name) in listOf("MINE", "WALLHAVEN").withIndex()) {
