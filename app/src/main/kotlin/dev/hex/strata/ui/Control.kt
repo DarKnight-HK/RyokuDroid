@@ -227,7 +227,8 @@ fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: 
             .fillMaxSize()
             .nestedScroll(conn)
             .draggable(rememberDraggableState { onDrag(it) }, Orientation.Vertical, onDragStopped = { onDragEnd(it) })
-            .statusBarsPadding()
+            // below the camera hole too: over the lock the status bar is hidden and its inset reads 0
+            .safeTopPadding()
             .navigationBarsPadding()
             .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
     ) {

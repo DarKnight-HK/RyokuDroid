@@ -1,5 +1,6 @@
 package dev.hex.strata.ui
 
+import androidx.compose.ui.composed
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -225,3 +226,15 @@ fun topCutout(v: android.view.View): android.graphics.Rect? {
     }.getOrNull()
     return rects?.filter { it.top < it.height() + 4 }?.minByOrNull { it.top }
 }
+
+/**
+ * The top of the screen to keep clear: the status bar, or where it is hidden
+ * (the lock, the control center over it) the camera cutout, so nothing is laid
+ * under the hole or jammed against the edge.
+ */
+val safeTopInsets: androidx.compose.foundation.layout.WindowInsets
+    @androidx.compose.runtime.Composable get() = androidx.compose.foundation.layout.WindowInsets.statusBars
+        .union(androidx.compose.foundation.layout.WindowInsets.displayCutout)
+        .only(androidx.compose.foundation.layout.WindowInsetsSides.Top)
+
+fun androidx.compose.ui.Modifier.safeTopPadding() = this.then(androidx.compose.ui.Modifier.composed { windowInsetsPadding(safeTopInsets) })

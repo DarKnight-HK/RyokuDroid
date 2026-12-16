@@ -166,7 +166,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
         val wPx = constraints.maxWidth.toFloat()
         val hPx = constraints.maxHeight.toFloat()
         val screen = Screen(wPx / d.density.toDouble(), hPx / d.density.toDouble())
-        val safeTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val safeTop = safeTopInsets.asPaddingValues().calculateTopPadding()
         val safeTopPx = with(d) { safeTop.toPx() }.coerceAtLeast(with(d) { 24.dp.toPx() })
         val panelH = with(d) { 260.dp.toPx() }
 
@@ -401,7 +401,8 @@ private fun LockStatus(cfg: Cfg, screen: Screen, modifier: Modifier) {
     val net by Sys.net.collectAsState()
     val bat by Sys.battery.collectAsState()
     val t = T.sans(12.5f, p.fg.c().copy(alpha = 0.9f), FontWeight.SemiBold).copy(shadow = Shadow(p.bg.c().copy(alpha = 0.7f), blurRadius = 8f))
-    Row(modifier.fillMaxWidth().statusBarsPadding().padding(start = 22.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+    // the band the status bar would take (the hole's height): carrier and icons centred on the camera, beside it
+    Row(modifier.fillMaxWidth().padding(start = 22.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically) {
         val carriers = net.sims.map { it.carrier }.filter { it.isNotEmpty() }
         Text(if (net.sims.isEmpty()) (if (net.kind == "none") "No service" else "") else carriers.joinToString(" | "), style = t, maxLines = 1)
         Spacer(Modifier.weight(1f))
@@ -955,7 +956,7 @@ private fun LockPanel(p: Pal, modifier: Modifier, close: () -> Unit) {
                     if (pulled < -40.dp.toPx()) { pulled = 0f; close() }
                 }
             }
-            .statusBarsPadding()
+            .safeTopPadding()
             .padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
     ) {
         Row {
