@@ -248,7 +248,13 @@ class BarService : AccessibilityService() {
         if (e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED || e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             if (e.packageName == fg && fg != packageName && !fullscreen && !CcOverlay.showing) {
                 val now = System.currentTimeMillis()
-                if (now - lastContentSample > 600) { lastContentSample = now; main.removeCallbacks(sample); main.postDelayed(sample, 120) }
+                val since = now - lastContentSample
+                main.removeCallbacks(sample)
+                // inside the screenshot rate limit: one trailing sample at its end, so the last change is never missed
+                if (since > 350) { lastContentSample = now; main.postDelayed(sample, 40) }
+                else { main.postDelayed({ lastContentSample = System.currentTimeMillis(); sample.run() }, 360 - since) }
+                // and once more when it has gone quiet: animations keep changing the colour after their last event
+                main.removeCallbacks(sampleLate); main.postDelayed(sampleLate, 700)
             }
             return
         }
@@ -323,8 +329,8 @@ class BarService : AccessibilityService() {
         main.removeCallbacks(sampleLate)
         // early, as soon as the new screen has a frame up, then once its enter
         // animation has settled; tintTo glides between them, never a snap
-        main.postDelayed(sample, 90)
-        main.postDelayed(sampleLate, 420)
+        main.postDelayed(sample, 40)
+        main.postDelayed(sampleLate, 380)
     }
 
     private val sampleLate = Runnable { sample.run() }

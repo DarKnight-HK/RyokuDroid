@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -157,7 +158,10 @@ fun Drawer(
         }
     }
 
-    Column(modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 14.dp)) {
+    // home hides the status bar, so its inset reads zero there: pad by the bar's height regardless
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    val bar = androidx.compose.foundation.layout.WindowInsets.statusBarsIgnoringVisibility
+    Column(modifier.fillMaxSize().windowInsetsPadding(bar).padding(top = 6.dp).imePadding().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 14.dp)) {
         // header and tabs: dragging here closes
         Column(
             Modifier.fillMaxWidth().pointerInput(Unit) {
