@@ -13,7 +13,7 @@
     </queries>
     <application
         android:name=".StrataApp"
-        android:label="Strata (native)"
+        android:label="Strata"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Home">
         <activity

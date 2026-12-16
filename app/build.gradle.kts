@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         // separate id: installs beside the Flutter build until it replaces it
-        applicationId = "dev.hex.strata"
+        applicationId = "dev.hex.ryoku_mobile"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

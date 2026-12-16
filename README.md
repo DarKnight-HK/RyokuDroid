@@ -1,6 +1,6 @@
 # Strata
 
-A home screen and lockscreen for Android built in layers: the wallpaper, the clock and the wallpaper's subject, which can rise in front of the time. Flutter draws the UI and Kotlin handles the system parts. It replaces the launcher, the lockscreen, the status bar and the notification shade.
+A home screen and lockscreen for Android built in layers: the wallpaper, the clock and the wallpaper's subject, which can rise in front of the time. It is written in Kotlin with Jetpack Compose. It replaces the launcher, the lockscreen, the status bar and the notification shade.
 
 ## Themes
 
@@ -121,11 +121,10 @@ The app has six settings pages: look, clock, status bar, home, lockscreen and va
 ## Build
 
 ```
-flutter build apk --release --split-per-abi --target-platform android-arm64
-adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+./gradlew installDebug        # or: ./gradlew assembleRelease
 ```
 
-On first launch Strata opens a setup page that asks for each permission in the app and says what it is for: home app, notifications, the status bar and control center (accessibility), the lock screen (display over other apps), signal and SIMs, and brightness and rotation. Each one turns on one part of Strata, and the page stays in Settings → Permissions & setup.
+On first launch Strata opens a setup page that asks for each permission in the app and says what it is for: home app, notifications, the status bar and control center (accessibility), the lock screen (runs through the status bar service), signal and SIMs, and brightness and rotation. Each one turns on one part of Strata, and the page stays in Settings → Permissions & setup.
 
 One permission can only be granted from a computer, and it is optional. It lets the night light tile switch night light directly; without it the tile opens the display settings:
 
@@ -136,4 +135,4 @@ adb shell pm grant dev.hex.ryoku_mobile android.permission.WRITE_SECURE_SETTINGS
 ## Fonts
 
 - JetBrains Mono Nerd Font: the interface.
-- Oswald: the glass clock. SIL Open Font License, see `assets/fonts/oswald-OFL.txt`.
+- Oswald: the glass clock. SIL Open Font License, see `app/src/main/assets/oswald-OFL.txt`.
