@@ -256,19 +256,16 @@ class BarService : AccessibilityService() {
         // Just woken or unlocked: the keyguard's window fades out over ~1 s and
         // looks exactly like a pulled shade. No finger pulled anything then.
         val justUnlocked = System.currentTimeMillis() - lockedAt < UNLOCK_GRACE
-        if (!justUnlocked && e.packageName == "com.android.systemui" && System.currentTimeMillis() > allowShadeUntil && shadeOpen()) {
-            // the stock shade got pulled from the top edge: swap in ours. Ours is an
-            // overlay above it, so it covers the shade while that collapses unseen.
+        // The strip over the status bar is what opens our panel; a stock shade opening never does.
+        // Only when it opens under a pull that started on our strip (some systems still see the
+        // edge swipe) is it collapsed, unseen under the panel that is already following the finger.
+        // Anything else that opens it (the keyguard fading out, a swipe in a fullscreen app, a
+        // launcher gesture) is left to the system: no second panel racing the first.
+        if (!justUnlocked && e.packageName == "com.android.systemui" && System.currentTimeMillis() > allowShadeUntil &&
+            CcOverlay.showing && System.currentTimeMillis() - topTouchAt < 1500 && shadeOpen()) {
             CcOverlay.focus(this, false) // hand focus to the shade so back can collapse it
             collapseShade(0)
-            val reached = bar?.visibility != View.VISIBLE || System.currentTimeMillis() - topTouchAt < 1500
-            when {
-                !reached || LockOverlay.showing -> if (CcOverlay.showing) takeFocus(0)
-                // on home too it's the overlay panel: it sits above the stock shade and hides it while it collapses
-                CcOverlay.showing -> takeFocus(0)
-                HomeActivity.front != null -> { if (CcOverlay.open(this, false)) ccOver = fg; takeFocus(0) }
-                else -> { openCc(); takeFocus(0) }
-            }
+            takeFocus(0)
             return
         }
         // fullscreen apps take the status bar window off screen; follow it
