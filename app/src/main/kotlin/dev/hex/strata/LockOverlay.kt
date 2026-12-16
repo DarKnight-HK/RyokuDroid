@@ -46,9 +46,13 @@ object LockOverlay : LockHost {
     }
 
     /** Screen on with the lock up: start the clock, tilt and notifications. */
+    /** When the screen last came on: the taps that woke it (double tap to wake) must not put it back to sleep. */
+    @Volatile var wokeAt = 0L
+
     fun wake() {
         if (!showing || awake) return
         awake = true
+        wokeAt = System.currentTimeMillis()
         Sys.start(app)
         Parallax.start(app)
         Notifs.watch(true)
@@ -94,7 +98,7 @@ object LockOverlay : LockHost {
         unlock()
     }
 
-    override fun sleep() { BarService.instance?.action("lock") }
+    override fun sleep() { if (System.currentTimeMillis() - wokeAt > 1500) BarService.instance?.action("lock") }
     override fun close() {}
     override fun preview() {}
     override fun walls() {}
