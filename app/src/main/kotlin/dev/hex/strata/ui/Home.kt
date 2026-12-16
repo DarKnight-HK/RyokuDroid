@@ -392,14 +392,14 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             middleInFront = es.editing || clockBuried(cfg, wPx, hPx, d.density, clockBox),
             middle = {
                 if ("clock" in cfg.homeWidgets) Placed(cfg, "clock", wPx, hPx, es, clockBox, { clockBox = it }) {
-                    (1 - 3 * sheet.value).coerceAtLeast(0f) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
+                    (1 - 3 * maxOf(sheet.value, cc.value)).coerceAtLeast(0f) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
                 }
             },
         )
 
         // home widgets, first page only, in front of the wallpaper
         for (id in cfg.homeWidgets) if (id != "clock") Placed(cfg, id, wPx, hPx, es) {
-            (1 - 3 * sheet.value).coerceAtLeast(0f) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
+            (1 - 3 * maxOf(sheet.value, cc.value)).coerceAtLeast(0f) * (1 - (pager.currentPage + pager.currentPageOffsetFraction)).coerceIn(0f, 1f)
         }
 
         // workspaces
@@ -410,8 +410,9 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 48.dp, bottom = 200.dp)
-                // gone in the first third of the pull: nothing half-faded drawn over the rising sheet
-                .graphicsLayer { alpha = (1 - 3 * sheet.value).coerceAtLeast(0f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha },
+                // gone in the first third of either pull (drawer up, control center down): nothing
+                // half-faded drawn under a sheet, and nothing at all once it's past a third
+                .graphicsLayer { alpha = (1 - 3 * maxOf(sheet.value, cc.value)).coerceAtLeast(0f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha },
         ) { i ->
             if (i == 0) Spacer(Modifier.fillMaxSize())
             else Workspace(

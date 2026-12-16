@@ -362,8 +362,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 // without phone access only the default SIM's bars can be read: say so, and where to fix it
                 val ctx = LocalContext.current
-                val canRead = remember(net) { ctx.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED }
-                if (!canRead) Text(
+                if (!net.access) Text(
                     "Allow phone access to see each SIM, its network and VoLTE ›",
                     Modifier.noRippleClick {
                         runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

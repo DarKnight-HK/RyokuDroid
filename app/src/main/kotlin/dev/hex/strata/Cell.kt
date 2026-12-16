@@ -84,7 +84,7 @@ object Cell {
 
     /** Follow each SIM's display info while something shows the network; [changed] on each update. */
     @SuppressLint("MissingPermission")
-    fun watch(c: Context, on: Boolean, changed: () -> Unit) {
+    fun watch(c: Context, on: Boolean, on2: java.util.concurrent.Executor?, changed: () -> Unit) {
         if (android.os.Build.VERSION.SDK_INT < 31) return
         for ((tm, cb) in listeners) runCatching { tm.unregisterTelephonyCallback(cb as android.telephony.TelephonyCallback) }
         listeners.clear()
@@ -96,13 +96,13 @@ object Cell {
             val id = s.subscriptionId
             val cb = object : android.telephony.TelephonyCallback(), android.telephony.TelephonyCallback.DisplayInfoListener {
                 override fun onDisplayInfoChanged(d: android.telephony.TelephonyDisplayInfo) {
-                    val o = d.overrideNetworkType
-                    shown[id] = if (o == 2 || o == 5) OVERRIDE_5G else o
-                    changed()
+                    val o = if (d.overrideNetworkType.let { it == 2 || it == 5 }) OVERRIDE_5G else d.overrideNetworkType
+                    // registering fires once at once: only a real change re-reads the SIMs
+                    if (shown.put(id, o) != o) changed()
                 }
             }
             val t = tm.createForSubscriptionId(id)
-            if (runCatching { t.registerTelephonyCallback(c.mainExecutor, cb) }.isSuccess) listeners += t to cb
+            if (runCatching { t.registerTelephonyCallback(on2 ?: c.mainExecutor, cb) }.isSuccess) listeners += t to cb
         }
     }
 

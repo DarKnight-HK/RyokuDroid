@@ -18,7 +18,8 @@ import java.time.LocalDateTime
 data class Battery(val level: Int = 0, val charging: Boolean = false)
 
 /** kind: wifi, cell, other, none, air. */
-data class Net(val kind: String = "none", val sims: List<Sim> = emptyList(), val ims: Set<String> = emptySet())
+/** [access]: phone access granted, so [sims] carry carrier, network and VoLTE (read off the main thread). */
+data class Net(val kind: String = "none", val sims: List<Sim> = emptyList(), val ims: Set<String> = emptySet(), val access: Boolean = true)
 
 /**
  * Live phone state, pushed by the system instead of polled. Watching starts
@@ -103,7 +104,8 @@ object Sys {
         }
         val sims = runCatching { Cell.sims(app) }.getOrDefault(emptyList())
         val ims = sims.mapNotNullTo(mutableSetOf()) { it.ims.ifEmpty { null } }
-        _net.value = Net(kind, sims, ims)
+        val access = app.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        _net.value = Net(kind, sims, ims, access)
     }
 
     /** A window that shows state became visible. */
@@ -120,7 +122,8 @@ object Sys {
         app.registerReceiver(alarmRx, IntentFilter(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED))
         readAlarm()
         runCatching { app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCb, main) }
-        Cell.watch(app, true, ::refreshNet)
+        // telephony registration is binder work: never on the main thread, where a panel may be opening
+        netH.post { Cell.watch(app, true, java.util.concurrent.Executor { netH.post(it) }, ::refreshNet) }
         refreshNet()
     }
 
@@ -133,7 +136,7 @@ object Sys {
         runCatching { app.unregisterReceiver(timeRx) }
         runCatching { app.unregisterReceiver(alarmRx) }
         runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCb) }
-        Cell.watch(app, false) {}
+        netH.post { Cell.watch(app, false, null) {} }
     }
 
     /** Time as the user set it everywhere (bar, panels): 19:20 or 7:20. */

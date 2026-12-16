@@ -301,7 +301,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                 },
             ) {
                 if (!editing) LockStatus(cfg, screen, Modifier.align(Alignment.TopCenter).height(with(d) { safeTopPx.coerceIn(30 * density, 60 * density).toDp() }))
-                if (!editing) LivePill(p, host, Modifier.align(Alignment.TopCenter).padding(top = with(d) { safeTopPx.toDp() } + 6.dp)) { spring(drag, 1f) }
+                if (!editing) LivePill(p, host, Modifier.align(Alignment.TopCenter), below = with(d) { safeTopPx.toDp() } + 6.dp) { spring(drag, 1f) }
                 if (!deep || colsBuried) columns()
                 for (id in freeFront) PlacedAt(at(id)!!) { item(id) }
                 if (!clockBehind && "clock" in w) PlacedAt(clockAt) { item("clock") }
@@ -607,7 +607,7 @@ private fun Expanded(
  * contents are hidden, and never a secret one.
  */
 @Composable
-private fun LivePill(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) {
+private fun LivePill(p: Pal, host: LockHost, modifier: Modifier, below: androidx.compose.ui.unit.Dp, lift: () -> Unit) {
     val ctx = LocalContext.current
     val all by dev.hex.strata.Notifs.list.collectAsState()
     val haptic = LocalHapticFeedback.current
@@ -626,28 +626,60 @@ private fun LivePill(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Uni
         else -> n.app
     }
     val ink = Color.White
+    // a camera hole centred at the top: the collapsed pill wraps round it, as the island does,
+    // icons on one side and the live line on the other; no hole (or off to a side), it sits below the bar
+    val view = androidx.compose.ui.platform.LocalView.current
+    val d = LocalDensity.current
+    val hole = remember(view) {
+        val w = view.rootView.width.takeIf { it > 0 } ?: view.resources.displayMetrics.widthPixels
+        view.rootWindowInsets?.displayCutout?.boundingRects
+            ?.firstOrNull { it.top < it.height() && kotlin.math.abs(it.centerX() - w / 2) < w * 0.12f }
+    }
+    val around = hole != null && !open
+    val pad = with(d) { 4.dp.toPx() }
+    val top = if (around) with(d) { (hole!!.top - pad).coerceAtLeast(0f).toDp() } else below
+    val rowH = if (around) with(d) { (hole!!.height() + 2 * pad).toDp() - 10.dp }.coerceAtLeast(26.dp) else 28.dp
+    val gap = if (around) with(d) { hole!!.width().toDp() } + 14.dp else 0.dp
+    // where the gap sits inside the pill (px from its left edge), written as the pill measures
+    val gapAt = remember { IntArray(1) }
+    val holeX = hole?.centerX() ?: 0
+    Layout({ PillBody(open, live, around, rowH, gap, gapAt, p, host, lift, haptic, ::line, ::visible) { open = !open } }, modifier.fillMaxWidth().padding(top = top)) { ms, c ->
+        val pl = ms[0].measure(c.copy(minWidth = 0))
+        val x = if (around) (holeX - gapAt[0]).coerceIn(0, (c.maxWidth - pl.width).coerceAtLeast(0)) else (c.maxWidth - pl.width) / 2
+        layout(c.maxWidth, pl.height) { pl.place(x, 0) }
+    }
+}
+
+@Composable
+private fun PillBody(
+    open: Boolean, live: List<dev.hex.strata.Notif>, around: Boolean, rowH: androidx.compose.ui.unit.Dp, gap: androidx.compose.ui.unit.Dp, gapAt: IntArray,
+    p: Pal, host: LockHost, lift: () -> Unit, haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+    line: (dev.hex.strata.Notif) -> String, visible: (dev.hex.strata.Notif) -> Boolean, toggle: () -> Unit,
+) {
+    val ink = Color.White
     Column(
-        modifier
+        Modifier
             .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 600f))
             .widthIn(max = if (open) 420.dp else 260.dp)
             .then(if (open) Modifier.fillMaxWidth().padding(horizontal = 14.dp) else Modifier)
             .background(Color.Black.copy(alpha = if (open) 0.88f else 0.8f), RoundedCornerShape(if (open) 24.dp else 19.dp))
-            .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); open = !open }
+            .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); toggle() }
             .padding(horizontal = if (open) 14.dp else 6.dp, vertical = if (open) 12.dp else 5.dp),
     ) {
-        if (!open) Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
-            // overlapping app icons, the lead one in front
-            Box {
-                for ((i, n) in live.take(3).withIndex().reversed()) LiveIcon(n, Modifier.padding(start = (i * 14).dp))
-            }
+        if (!open) {
             val lead = live.first()
-            Spacer(Modifier.width(8.dp))
-            if (lead.chrono != null) LiveTime(lead.chrono, lead.countDown, T.sans(13.5f, ink, FontWeight.Bold))
-            else lead.progress?.takeIf { !it.third && it.second > 0 }?.let { (v, mx, _) ->
-                Text("${v * 100 / mx}%", style = T.sans(13.5f, ink, FontWeight.Bold))
-            } ?: Text(line(lead), Modifier.widthIn(max = 150.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(13f, ink, FontWeight.SemiBold))
-            if (live.size > 1) Text("+${live.size - 1}", Modifier.padding(start = 6.dp), style = T.sans(11.5f, ink.copy(alpha = 0.6f), FontWeight.SemiBold))
-            Spacer(Modifier.width(6.dp))
+            // round the hole: each side as wide as it needs, the gap's place reported so the pill can be
+            // shifted onto the hole; the stacked icons already say how many, so no +n there
+            Split(gap, gapAt, 6.dp, Modifier.height(rowH)) {
+                Box { for ((i, n) in live.take(3).withIndex().reversed()) LiveIcon(n, Modifier.padding(start = (i * 14).dp)) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (lead.chrono != null) LiveTime(lead.chrono, lead.countDown, T.sans(13.5f, ink, FontWeight.Bold))
+                    else lead.progress?.takeIf { !it.third && it.second > 0 }?.let { (v, mx, _) ->
+                        Text("${v * 100 / mx}%", style = T.sans(13.5f, ink, FontWeight.Bold))
+                    } ?: Text(line(lead), Modifier.widthIn(max = if (around) 64.dp else 120.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(13f, ink, FontWeight.SemiBold))
+                    if (live.size > 1 && !around) Text("+${live.size - 1}", Modifier.padding(start = 6.dp), style = T.sans(11.5f, ink.copy(alpha = 0.6f), FontWeight.SemiBold))
+                }
+            }
         } else for ((i, n) in live.withIndex()) key(n.key) {
             if (i > 0) Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(1.dp).background(ink.copy(alpha = 0.1f)))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().noRippleClick { lift(); host.unlockOpen(n.key) }) {
@@ -675,6 +707,26 @@ private fun LivePill(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Uni
                     else dev.hex.strata.Notifs.action(n.key, ai, null)
                 }
             }
+        }
+    }
+}
+
+/**
+ * Two children with [gap] between, each its own width; where the gap's middle
+ * falls (px from the left edge, counting the pill's [inset]) goes into [gapAt].
+ */
+@Composable
+private fun Split(gap: androidx.compose.ui.unit.Dp, gapAt: IntArray, inset: androidx.compose.ui.unit.Dp, modifier: Modifier, content: @Composable () -> Unit) {
+    Layout(content, modifier) { ms, c ->
+        val g = gap.roundToPx()
+        val loose = c.copy(minWidth = 0)
+        val a = ms[0].measure(loose); val b = ms[1].measure(loose)
+        val sp = 4.dp.roundToPx()
+        val h = maxOf(a.height, b.height, c.minHeight)
+        gapAt[0] = inset.roundToPx() + sp + a.width + g / 2
+        layout(sp + a.width + g + b.width + sp, h) {
+            a.place(sp, (h - a.height) / 2)
+            b.place(sp + a.width + g, (h - b.height) / 2)
         }
     }
 }
