@@ -51,6 +51,12 @@ class HomeActivity : ComponentActivity(), HomeHost {
         if (Intent.ACTION_MAIN == intent.action) HomeKey.handler()
     }
 
+    override fun onResume() { super.onResume(); front = this }
+    override fun onPause() { super.onPause(); if (front === this) front = null }
+
+    /** The stock shade was pulled over home and put away: home shows its own panel. */
+    fun pullCc() = HomeKey.cc()
+
     override fun onStart() {
         super.onStart()
         Sys.start(this)
@@ -73,6 +79,11 @@ class HomeActivity : ComponentActivity(), HomeHost {
             ).toBundle()
         }
         startActivity(i, opts)
+    }
+
+    companion object {
+        /** Home while it is in front: the bar hands its panel pulls to it. */
+        @Volatile var front: HomeActivity? = null
     }
 
     /** Screen off: only the bar's accessibility service may do it. */

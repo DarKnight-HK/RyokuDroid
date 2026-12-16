@@ -62,6 +62,7 @@ class BarService : AccessibilityService() {
             when (i.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     main.removeCallbacks(tick)
+                    CcOverlay.hide(this@BarService)
                     raiseLock()
                 }
                 Intent.ACTION_SCREEN_ON -> {
@@ -243,6 +244,23 @@ class BarService : AccessibilityService() {
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) lockedAt = System.currentTimeMillis()
+        // Just woken or unlocked: the keyguard's window fades out over ~1 s and
+        // looks exactly like a pulled shade. No finger pulled anything then.
+        val justUnlocked = System.currentTimeMillis() - lockedAt < UNLOCK_GRACE
+        if (!justUnlocked && e.packageName == "com.android.systemui" && System.currentTimeMillis() > allowShadeUntil && shadeOpen()) {
+            // the stock shade got pulled from the top edge: swap in ours. Ours is an
+            // overlay above it, so it covers the shade while that collapses unseen.
+            CcOverlay.focus(this, false) // hand focus to the shade so back can collapse it
+            collapseShade(0)
+            val reached = bar?.visibility != View.VISIBLE || System.currentTimeMillis() - topTouchAt < 1500
+            when {
+                !reached || LockOverlay.showing -> if (CcOverlay.showing) takeFocus(0)
+                HomeActivity.front != null -> HomeActivity.front?.pullCc()
+                CcOverlay.showing -> takeFocus(0)
+                else -> { openCc(); takeFocus(0) }
+            }
+            return
+        }
         // fullscreen apps take the status bar window off screen; follow it
         val full = statusBarGone()
         if (full != fullscreen) { fullscreen = full; update() }
@@ -250,6 +268,9 @@ class BarService : AccessibilityService() {
         val pkg = runCatching {
             windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }?.root?.packageName?.toString()
         }.getOrNull() ?: return
+        // something opened an app (a notification, a tile): never leave it hidden under us
+        if (CcOverlay.showing && e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            pkg != ccOver && pkg != packageName && e.packageName == pkg) CcOverlay.hide(this)
         // a screenshot is costly: only when the app's own screen changed
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.packageName == pkg) {
             val screen = "$pkg/${e.className}"
@@ -272,7 +293,7 @@ class BarService : AccessibilityService() {
     /** Hidden over Strata itself (it has its own bar) and over fullscreen apps. */
     fun update() {
         val b = bar ?: return
-        val show = !fullscreen && fg != packageName && fg.isNotEmpty()
+        val show = CcOverlay.showing || (!fullscreen && fg != packageName && fg.isNotEmpty())
         if (b.visibility == (if (show) View.VISIBLE else View.INVISIBLE)) return
         b.visibility = if (show) View.VISIBLE else View.INVISIBLE
         // hidden must also mean untouchable: an invisible window still takes the touch
@@ -325,11 +346,47 @@ class BarService : AccessibilityService() {
         }
     }
 
-    /** [follow]: the finger is still down on the bar. The control center arrives next; until then, the stock shade. */
-    fun openCc(@Suppress("UNUSED_PARAMETER") follow: Boolean = false) {
+    /** [follow]: the finger is still down on the bar and will drive the panel. */
+    fun openCc(follow: Boolean = false) {
+        // never over the keyguard, never in the moment it goes away
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         if (System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) return
-        action("shade")
+        // home draws its own panel: a second one on top would make two
+        HomeActivity.front?.let { it.pullCc(); return }
+        if (CcOverlay.open(this, follow)) ccOver = fg
+    }
+    private var ccOver = "" // app in front when the panel opened
+
+    /** SystemUI ignores a collapse while its open animation runs: keep asking until it's down. */
+    private fun collapseShade(n: Int) {
+        // some ROMs ignore DISMISS_NOTIFICATION_SHADE; back always collapses the shade
+        // while it holds focus, and is only sent while it is really open
+        if (n == 0 || !shadeFocused()) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        else performGlobalAction(GLOBAL_ACTION_BACK)
+        if (n < 20) main.postDelayed({ if (shadeOpen()) collapseShade(n + 1) }, 120L)
+    }
+
+    private fun shadeFocused(): Boolean = runCatching { windows.any { w -> w.isFocused && isShade(w) } }.getOrDefault(false)
+
+    /** The stock shade's window: full width, from the very top, most of the screen tall. */
+    private fun isShade(w: AccessibilityWindowInfo): Boolean {
+        if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) return false
+        val screen = getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
+        w.getBoundsInScreen(rect)
+        return rect.top <= 0 && rect.width() >= screen.width() * 0.9 && rect.height() > screen.height() * 0.6
+    }
+
+    private fun shadeOpen(): Boolean = runCatching {
+        // the PIN bouncer is a tall SystemUI window too: never touch it
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) { lockedAt = System.currentTimeMillis(); return false }
+        windows.any { isShade(it) }
+    }.getOrDefault(false)
+
+    /** Back must reach the panel: take focus only once the stock shade is down. */
+    private fun takeFocus(n: Int) {
+        if (!CcOverlay.showing) return
+        if (shadeOpen() && n < 20) { main.postDelayed({ takeFocus(n + 1) }, 80L); return }
+        CcOverlay.focus(this, true)
     }
 
     @SuppressLint("DiscouragedApi", "InternalInsetResource")
@@ -345,6 +402,7 @@ class BarService : AccessibilityService() {
         scope.cancel()
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(display)
         LockOverlay.hide(this)
+        CcOverlay.hide(this)
         main.removeCallbacks(tick)
         runCatching { unregisterReceiver(events) }
         bar?.let { runCatching { getSystemService(WindowManager::class.java).removeView(it) } }
@@ -384,6 +442,9 @@ class BarService : AccessibilityService() {
         private val r = RectF()
         private var downY = 0f
         private var fired = false
+        private var following = false
+        private var lastY = 0f
+        private var vt: android.view.VelocityTracker? = null
 
         /** Colours and switches from the settings, unless an app's own colour is showing. */
         fun take(cfg: Cfg) {
@@ -552,15 +613,28 @@ class BarService : AccessibilityService() {
         override fun onTouchEvent(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downY = e.rawY; fired = false
+                    downY = e.rawY; lastY = e.rawY; fired = false; following = false
+                    vt?.recycle(); vt = android.view.VelocityTracker.obtain().also { it.addMovement(e) }
                     topTouchAt = System.currentTimeMillis()
                     // touches from waking or unlocking are not the user reaching for the bar
                     val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
                     if (locked || System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) fired = true
                 }
-                MotionEvent.ACTION_MOVE -> if (!fired && e.rawY - downY > 6 * d) { fired = true; openCc(follow = true) }
-                MotionEvent.ACTION_UP -> if (!fired) { fired = true; openCc() }
-                MotionEvent.ACTION_CANCEL -> fired = true
+                MotionEvent.ACTION_MOVE -> {
+                    vt?.addMovement(e)
+                    if (!fired && e.rawY - downY > 6 * d) { fired = true; following = true; openCc(follow = true) }
+                    if (following) CcOverlay.send(CcOverlay.Drag(e.rawY - lastY))
+                    lastY = e.rawY
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
+                    val v = vt?.yVelocity ?: 0f
+                    vt?.recycle(); vt = null
+                    // a tap opens it fully; a touch the system cancelled is no tap
+                    if (!fired) { if (e.actionMasked == MotionEvent.ACTION_UP) openCc() }
+                    else if (following) CcOverlay.send(CcOverlay.End(v))
+                    fired = true; following = false
+                }
             }
             return true
         }

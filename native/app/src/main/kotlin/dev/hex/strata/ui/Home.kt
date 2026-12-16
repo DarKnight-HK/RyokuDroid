@@ -184,6 +184,13 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         sheet.animateTo(target, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f), velocity)
     }
 
+    // control center: 0 closed → 1 open, pulled down from anywhere on home
+    val cc = remember { Animatable(0f) }
+    fun ccTo(target: Float, velocity: Float = 0f) = scope.launch {
+        cc.animateTo(target, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f), velocity)
+    }
+    var dragDir by remember { mutableIntStateOf(0) } // -1 drawer, 1 control center
+
     fun launch(a: App, from: Rect?) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         lists.launched(a.pkg)
@@ -211,7 +218,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
 
     // home pressed: drawer shut, back to the first page
     HomeKey.handler = {
-        if (sheets.content != null) sheets.close()
+        if (cc.value > 0) ccTo(0f)
+        else if (sheets.content != null) sheets.close()
         else if (es.editing) exitEdit()
         else if (menuFor != null) menuFor = null
         else if (sheet.value > 0) settle(0f)
@@ -220,7 +228,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
 
     // full drawer hides the whole scene: no sensor while it is up
     LaunchedEffect(Unit) {
-        snapshotFlow { sheet.value >= 1f }.collect { dev.hex.strata.Parallax.hold("drawer", it) }
+        snapshotFlow { sheet.value >= 1f || cc.value >= 1f }.collect { dev.hex.strata.Parallax.hold("drawer", it) }
     }
 
     val taps = remember { TapCounter() }
@@ -284,13 +292,25 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                 if (es.editing) return@pointerInput // no drawer while arranging
                 val vt = VelocityTracker()
                 detectVerticalDragGestures(
-                    onDragStart = { vt.resetTracking() },
+                    onDragStart = { vt.resetTracking(); dragDir = if (sheet.value > 0) -1 else if (cc.value > 0) 1 else 0 },
                     onVerticalDrag = { ch, dy ->
                         vt.addPosition(ch.uptimeMillis, ch.position)
-                        scope.launch { sheet.snapTo((sheet.value - dy / (hPx * 0.6f)).coerceIn(0f, 1f)) }
+                        if (dragDir == 0 && dy != 0f) dragDir = if (dy < 0) -1 else 1
+                        scope.launch {
+                            if (dragDir > 0) cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f))
+                            else sheet.snapTo((sheet.value - dy / (hPx * 0.6f)).coerceIn(0f, 1f))
+                        }
                     },
                     onDragEnd = {
                         val v = vt.calculateVelocity().y
+                        if (dragDir > 0) {
+                            dragDir = 0
+                            val open = v > 300 || (abs(v) <= 300 && cc.value > 0.5f)
+                            if (open && cc.value < 1) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            ccTo(if (open) 1f else 0f, v / (hPx * 0.6f))
+                            return@detectVerticalDragGestures
+                        }
+                        dragDir = 0
                         val open = v < -300 || (abs(v) <= 300 && sheet.value > 0.5f)
                         if (open && sheet.value < 1) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         settle(if (open) 1f else 0f, -v / (hPx * 0.6f))
@@ -301,7 +321,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         // wallpaper, clock between the layers
         DepthScene(
             cfg = cfg,
-            veil = { sheet.value },
+            veil = { maxOf(sheet.value, cc.value) },
             // workspace slide: the wall drifts a little; total stays inside the overscan
             drift = {
                 if (pages > 1) -((pager.currentPage + pager.currentPageOffsetFraction) / (pages - 1) - 0.5f) * wPx * 0.05f else 0f
@@ -363,6 +383,17 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                     EditTool("完", "done", p, strong = true, modifier = Modifier.weight(1f)) { exitEdit() }
                 },
             ) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
+        }
+
+        // control center, composed only while pulled
+        HomeKey.cc = { if (cc.value == 0f && !es.editing) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ccTo(1f) } }
+        if (cc.value > 0f) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height }) {
+            ControlCenter(
+                onDrag = { dy -> scope.launch { cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
+                // let go after pushing it up: a fifth of the way, or any upward flick, puts it away
+                onDragEnd = { v -> ccTo(if (v < -250 || (v <= 300 && cc.value < 0.8f)) 0f else 1f, v / (hPx * 0.6f)) },
+                onClose = { ccTo(0f) },
+            )
         }
 
         // the drawer: not composed at all while closed
@@ -469,6 +500,8 @@ private fun addTo(sheets: SheetHost, apps: List<App>, lists: Lists, list: Int, p
 /** Set by the activity: the home key pressed while home is already showing. */
 object HomeKey {
     var handler: () -> Unit = {}
+    /** Open home's control center (the stock shade was pulled over home). */
+    var cc: () -> Unit = {}
 }
 
 /** Two taps close in time and place, without a double-tap recognizer delaying every single tap. */

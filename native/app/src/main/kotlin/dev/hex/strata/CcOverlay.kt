@@ -1,0 +1,93 @@
+package dev.hex.strata
+
+import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import dev.hex.strata.ui.ControlCenter
+import dev.hex.strata.ui.StrataTheme
+import dev.hex.strata.ui.c
+import dev.hex.strata.ui.noRippleClick
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+
+/**
+ * The control center over other apps: drawn in an accessibility overlay, so it
+ * sits above the app *and* the stock shade. The window is parked between uses
+ * so the next pull opens on the finger's first frame. The bar drives it.
+ */
+object CcOverlay {
+    sealed interface Ev
+    data class Open(val follow: Boolean) : Ev
+    data class Drag(val dy: Float) : Ev
+    data class End(val v: Float) : Ev
+    data object Close : Ev
+
+    private val events = Channel<Ev>(Channel.UNLIMITED)
+    private val host = ComposeOverlay("StrataCc", transparent = true, focusable = false, keep = true, onBack = { send(Close) })
+    val showing get() = host.showing
+
+    fun send(e: Ev) { events.trySend(e) }
+
+    fun open(svc: Context, follow: Boolean): Boolean {
+        host.show(svc) { StrataTheme { Panel() } }
+        if (!host.showing) return false
+        send(Open(follow))
+        focus(svc, true) // back must reach the panel, not the app under it
+        return true
+    }
+
+    fun focus(c: Context, on: Boolean) = host.focus(c, on)
+
+    /** Instantly, no animation: an app or the stock shade is opening. */
+    fun hide(c: Context) { if (host.showing) host.hide(c) }
+
+    @Composable
+    private fun Panel() {
+        val cfg by Store.cfg.collectAsState()
+        val p = cfg.pal
+        val a = remember { Animatable(0f) }
+        val scope = rememberCoroutineScope()
+        val haptic = LocalHapticFeedback.current
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val h = constraints.maxHeight.toFloat()
+            fun to(t: Float, v: Float = 0f) = scope.launch {
+                a.animateTo(t, spring(Spring.DampingRatioNoBouncy, 520f), v / h)
+                if (t == 0f) BarService.instance?.let { hide(it) }
+            }
+            fun close() = to(0f)
+            LaunchedEffect(Unit) {
+                for (e in events) when (e) {
+                    is Open -> { a.snapTo(0f); if (!e.follow) to(1f) }
+                    is Drag -> a.snapTo((a.value + e.dy * 1.4f / h).coerceIn(0f, 1f))
+                    is End -> if (e.v > 300 || (e.v >= -300 && a.value > 0.3f)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); to(1f, e.v) } else close()
+                    Close -> close()
+                }
+            }
+            // opaque early, so the stock shade collapsing underneath never shows through
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (a.value / 0.3f).coerceAtMost(1f) }.background(p.bg.c()).noRippleClick { close() })
+            if (a.value > 0f) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - a.value) * size.height }) {
+                ControlCenter(
+                    onDrag = { dy -> scope.launch { a.snapTo((a.value + dy / h).coerceIn(0f, 1f)) } },
+                    // a sixth of the way, or any upward flick, puts it away
+                    onDragEnd = { v -> if (v < -250 || (v <= 300 && a.value < 0.85f)) close() else to(1f, v) },
+                    onClose = { scope.launch { a.snapTo(0f); BarService.instance?.let { hide(it) } } },
+                )
+            }
+        }
+    }
+}
