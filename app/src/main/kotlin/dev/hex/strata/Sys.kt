@@ -102,7 +102,7 @@ object Sys {
             else -> "other"
         }
         val sims = runCatching { Cell.sims(app) }.getOrDefault(emptyList())
-        val ims = runCatching { Cell.imsOf(app) }.getOrDefault(emptySet())
+        val ims = sims.mapNotNullTo(mutableSetOf()) { it.ims.ifEmpty { null } }
         _net.value = Net(kind, sims, ims)
     }
 
@@ -120,6 +120,7 @@ object Sys {
         app.registerReceiver(alarmRx, IntentFilter(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED))
         readAlarm()
         runCatching { app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCb, main) }
+        Cell.watch(app, true, ::refreshNet)
         refreshNet()
     }
 
@@ -132,6 +133,7 @@ object Sys {
         runCatching { app.unregisterReceiver(timeRx) }
         runCatching { app.unregisterReceiver(alarmRx) }
         runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCb) }
+        Cell.watch(app, false) {}
     }
 
     /** Time as the user set it everywhere (bar, panels): 19:20 or 7:20. */

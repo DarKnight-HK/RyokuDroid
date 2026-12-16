@@ -54,6 +54,9 @@ class HomeActivity : ComponentActivity(), HomeHost {
             BarService.instance?.let { LockOverlay.show(it) }
             return
         }
+        if (intent.getBooleanExtra("debugLive", false) && BuildConfig.HOOKS) Notifs.debugLive()
+        // debug builds: what the control center's SIM lines are made of, to logcat
+        if (intent.getBooleanExtra("debugNet", false) && BuildConfig.HOOKS) Thread { android.util.Log.i("strata", "net ${Cell.sims(this)}") }.start()
         if (intent.getBooleanExtra("debugLock", false) && BuildConfig.HOOKS) {
             BarService.instance?.let { LockOverlay.show(it) }
             return

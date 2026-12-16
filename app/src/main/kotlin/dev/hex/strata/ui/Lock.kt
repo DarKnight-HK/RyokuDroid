@@ -8,6 +8,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -299,6 +301,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                 },
             ) {
                 if (!editing) LockStatus(cfg, screen, Modifier.align(Alignment.TopCenter).height(with(d) { safeTopPx.coerceIn(30 * density, 60 * density).toDp() }))
+                if (!editing) LivePill(p, host, Modifier.align(Alignment.TopCenter).padding(top = with(d) { safeTopPx.toDp() } + 6.dp)) { spring(drag, 1f) }
                 if (!deep || colsBuried) columns()
                 for (id in freeFront) PlacedAt(at(id)!!) { item(id) }
                 if (!clockBehind && "clock" in w) PlacedAt(clockAt) { item("clock") }
@@ -446,7 +449,7 @@ private fun Shelf(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) 
     val gone = remember { mutableStateMapOf<String, Boolean>() }
     val groups = remember(all, show, gone.size) {
         if (!show) emptyList()
-        else all.filter { !it.silent && it.vis != android.app.Notification.VISIBILITY_SECRET && it.key !in gone }
+        else all.filter { !it.silent && !it.live && it.vis != android.app.Notification.VISIBILITY_SECRET && it.key !in gone }
             .groupBy { it.pkg }.values.toList()
     }
     // one app's stack opened up, and the reply being typed (notification key, action index)
@@ -592,6 +595,138 @@ private fun Expanded(
         }
         if (g.size > 4) Text("+${g.size - 4} more · unlock to see all", Modifier.padding(top = 8.dp), style = T.sans(12f, p.muted.c(), FontWeight.SemiBold))
     }
+}
+
+/**
+ * Live pill (after ColorOS's Fluid Cloud): what is happening now, out of the
+ * card list and into one capsule under the status bar: a running timer or
+ * stopwatch, navigation, a call, a transfer. Collapsed it shows up to three
+ * app icons and the first one's live line; a tap opens a card per item with
+ * its text, a ticking time, progress and buttons. Follows the lock's privacy:
+ * nothing when notifications are off on the lock, the app's public text when
+ * contents are hidden, and never a secret one.
+ */
+@Composable
+private fun LivePill(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) {
+    val ctx = LocalContext.current
+    val all by dev.hex.strata.Notifs.list.collectAsState()
+    val haptic = LocalHapticFeedback.current
+    val show = remember(all) { dev.hex.strata.Notifs.showOnLock(ctx) }
+    val priv = remember(all) { dev.hex.strata.Notifs.showPrivate(ctx) }
+    val live = remember(all, show) {
+        if (!show) emptyList() else all.filter { it.live && it.vis != android.app.Notification.VISIBILITY_SECRET }.sortedBy { liveRank(it) }.take(4)
+    }
+    var open by remember { mutableStateOf(false) }
+    LaunchedEffect(LockSignal.reset) { open = false }
+    if (live.isEmpty()) { open = false; return }
+    fun visible(n: dev.hex.strata.Notif) = priv || n.vis == android.app.Notification.VISIBILITY_PUBLIC
+    fun line(n: dev.hex.strata.Notif) = when {
+        visible(n) -> n.title.ifEmpty { n.text ?: n.app }
+        n.pub != null -> n.pub.first
+        else -> n.app
+    }
+    val ink = Color.White
+    Column(
+        modifier
+            .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 600f))
+            .widthIn(max = if (open) 420.dp else 260.dp)
+            .then(if (open) Modifier.fillMaxWidth().padding(horizontal = 14.dp) else Modifier)
+            .background(Color.Black.copy(alpha = if (open) 0.88f else 0.8f), RoundedCornerShape(if (open) 24.dp else 19.dp))
+            .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); open = !open }
+            .padding(horizontal = if (open) 14.dp else 6.dp, vertical = if (open) 12.dp else 5.dp),
+    ) {
+        if (!open) Row(Modifier.height(28.dp), verticalAlignment = Alignment.CenterVertically) {
+            // overlapping app icons, the lead one in front
+            Box {
+                for ((i, n) in live.take(3).withIndex().reversed()) LiveIcon(n, Modifier.padding(start = (i * 14).dp))
+            }
+            val lead = live.first()
+            Spacer(Modifier.width(8.dp))
+            if (lead.chrono != null) LiveTime(lead.chrono, lead.countDown, T.sans(13.5f, ink, FontWeight.Bold))
+            else lead.progress?.takeIf { !it.third && it.second > 0 }?.let { (v, mx, _) ->
+                Text("${v * 100 / mx}%", style = T.sans(13.5f, ink, FontWeight.Bold))
+            } ?: Text(line(lead), Modifier.widthIn(max = 150.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(13f, ink, FontWeight.SemiBold))
+            if (live.size > 1) Text("+${live.size - 1}", Modifier.padding(start = 6.dp), style = T.sans(11.5f, ink.copy(alpha = 0.6f), FontWeight.SemiBold))
+            Spacer(Modifier.width(6.dp))
+        } else for ((i, n) in live.withIndex()) key(n.key) {
+            if (i > 0) Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(1.dp).background(ink.copy(alpha = 0.1f)))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().noRippleClick { lift(); host.unlockOpen(n.key) }) {
+                LiveIcon(n, Modifier, big = true)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(line(n), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(14.5f, ink, FontWeight.SemiBold))
+                    val sub = if (visible(n)) n.text else n.pub?.second
+                    if (!sub.isNullOrBlank()) Text(sub, maxLines = 2, overflow = TextOverflow.Ellipsis, style = T.sans(12.5f, ink.copy(alpha = 0.7f)))
+                }
+                if (n.chrono != null) LiveTime(n.chrono, n.countDown, T.digits(20f, p.primary.c(), FontWeight.Bold), Modifier.padding(start = 10.dp))
+            }
+            n.progress?.let { (v, mx, ind) ->
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { if (ind || mx <= 0) 0f else v / mx.toFloat() },
+                    Modifier.padding(top = 8.dp).fillMaxWidth(), color = p.primary.c(), trackColor = ink.copy(alpha = 0.15f),
+                )
+            }
+            // buttons that need no typing: pause, stop, lap, end call. One the app guards unlocks first
+            val acts = if (visible(n)) n.actions.withIndex().filter { !it.value.reply }.take(3) else emptyList()
+            if (acts.isNotEmpty()) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((ai, a) in acts) Chip(p, a.title) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (a.auth) { lift(); host.unlockThen { dev.hex.strata.Notifs.action(n.key, ai, null) } }
+                    else dev.hex.strata.Notifs.action(n.key, ai, null)
+                }
+            }
+        }
+    }
+}
+
+/** Calls first, then navigation, then timers, then the rest. */
+private fun liveRank(n: dev.hex.strata.Notif) = when {
+    n.category == android.app.Notification.CATEGORY_CALL -> 0
+    n.category == android.app.Notification.CATEGORY_NAVIGATION -> 1
+    n.chrono != null -> 2
+    else -> 3
+}
+
+/** The app's mark in a dark disc: navigation shows its turn arrow (the large icon) instead. */
+@Composable
+private fun LiveIcon(n: dev.hex.strata.Notif, modifier: Modifier, big: Boolean = false) {
+    val sz = if (big) 34.dp else 26.dp
+    val nav = n.category == android.app.Notification.CATEGORY_NAVIGATION && n.large != null
+    val tint = if (n.color != 0) Color(n.color or 0xFF000000.toInt()) else Color.White
+    Box(
+        modifier.size(sz).background(Color(0xFF1E1E1E), CircleShape).border(1.5.dp, Color.Black, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = if (nav) n.large else n.icon
+        // an app that sent no icon shows its initial
+        if (bmp == null) Text(n.app.take(1).uppercase(), style = T.sans(if (big) 15f else 12f, lerp(tint, Color.White, 0.35f), FontWeight.Bold))
+        bmp?.let {
+            androidx.compose.foundation.Image(
+                it.asImageBitmap(), null, Modifier.size(sz * if (nav) 0.8f else 0.55f),
+                colorFilter = if (nav) null else androidx.compose.ui.graphics.ColorFilter.tint(lerp(tint, Color.White, 0.35f)),
+            )
+        }
+    }
+}
+
+/**
+ * A chronometer, ticking once a second while the screen is lit: time since
+ * [base], or left until it when [down]. Only this text recomposes.
+ */
+@Composable
+private fun LiveTime(base: Long, down: Boolean, style: androidx.compose.ui.text.TextStyle, modifier: Modifier = Modifier) {
+    val lit by Sys.live.collectAsState()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lit) {
+        while (lit) {
+            now = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1000 - now % 1000 + 2)
+        }
+    }
+    val ms = if (down) (base - now).coerceAtLeast(0) else (now - base).coerceAtLeast(0)
+    val t = ms / 1000
+    val txt = if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
+    Text(txt, modifier, style = style.copy(fontFeatureSettings = "tnum"))
 }
 
 /**

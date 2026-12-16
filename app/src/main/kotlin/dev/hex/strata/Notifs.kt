@@ -47,7 +47,23 @@ data class Notif(
     val vis: Int = Notification.VISIBILITY_PRIVATE,
     /** The app's own redacted title and text for the lock, when it gave one. */
     val pub: Pair<String, String?>? = null,
-)
+    /** A running chronometer's base (epoch ms): elapsed since it, or left until it when [countDown]. */
+    val chrono: Long? = null,
+    val countDown: Boolean = false,
+    val category: String? = null,
+    /** The app asked for it to be shown as a live update (Android 16 promoted ongoing). */
+    val promoted: Boolean = false,
+) {
+    /**
+     * Something happening now that the lock keeps in its live pill rather than
+     * among the cards: a running timer or stopwatch, navigation, a call, a
+     * transfer with progress, or anything the app promoted as a live update.
+     */
+    val live: Boolean
+        get() = ongoing && (promoted || chrono != null || category in liveKinds || (progress != null && !progress.third && progress.second > 0))
+}
+
+private val liveKinds = setOf(Notification.CATEGORY_NAVIGATION, Notification.CATEGORY_CALL, Notification.CATEGORY_STOPWATCH, "progress", "alarm")
 
 data class Media(val title: String, val artist: String, val pkg: String, val playing: Boolean, val art: Bitmap?)
 
@@ -70,6 +86,20 @@ class NotifService : NotificationListenerService() {
 object Notifs {
     private val _list = MutableStateFlow<List<Notif>>(emptyList())
     val list: StateFlow<List<Notif>> = _list
+
+    /** Debug builds (adb): put made-up live items in the list, to see the lock's pill without a real timer. */
+    fun debugLive() {
+        if (!BuildConfig.HOOKS) return
+        val now = System.currentTimeMillis()
+        fun fake(key: String, app: String, title: String, text: String, cat: String, chrono: Long?, down: Boolean) = Notif(
+            key, "debug.$key", app, title, text, null, now, false, true, false, 0xFF4CAF50.toInt(), null, null, null, null, emptyList(),
+            listOf(NAction("Pause", false, false), NAction("Stop", false, false)), Notification.VISIBILITY_PUBLIC, null, chrono, down, cat,
+        )
+        _list.value = listOf(
+            fake("timer", "Clock", "Timer", "5 min timer", Notification.CATEGORY_ALARM, now + 4 * 60_000 + 30_000, true),
+            fake("nav", "Maps", "200 m", "Turn left onto Mall Road", Notification.CATEGORY_NAVIGATION, null, false),
+        ) + _list.value
+    }
     private val _media = MutableStateFlow<Media?>(null)
     val media: StateFlow<Media?> = _media
     private val _dnd = MutableStateFlow(false)
@@ -183,6 +213,10 @@ object Notifs {
                     actions = (n.actions ?: emptyArray()).map { NAction(it.title?.toString() ?: "", it.remoteInputs?.any { ri -> ri.allowFreeFormInput } == true, android.os.Build.VERSION.SDK_INT >= 31 && it.isAuthenticationRequired) },
                     vis = if (ov != NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE) ov else n.visibility,
                     pub = pe?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }?.let { it to pe.getCharSequence(Notification.EXTRA_TEXT)?.toString() },
+                    chrono = if (e.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)) n.`when` else null,
+                    countDown = e.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false),
+                    category = n.category,
+                    promoted = n.flags and 0x00040000 != 0, // Notification.FLAG_PROMOTED_ONGOING (API 36)
                 )
     }
 

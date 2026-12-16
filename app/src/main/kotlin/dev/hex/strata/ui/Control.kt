@@ -352,23 +352,42 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
         }
     }
 
-    // SIMs with carrier and bars, VoLTE / VoWiFi, and the power menu
+    // one line per SIM: carrier, bars, network (2G…4G+/5G), VoLTE / VoWiFi, roaming, and which
+    // carries data, crossed out while mobile data is off. The power menu beside them
     if (net.sims.isNotEmpty()) {
         Row(
-            Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.5f), RoundedCornerShape(T.radius(look))).padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.5f), RoundedCornerShape(T.radius(look))).padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            for (s in net.sims) {
-                Text("SIM${s.slot + 1}", style = T.eyebrow(look, if (s.data) p.primary.c() else p.muted.c(), 0.8f))
-                Spacer(Modifier.width(6.dp))
-                Text(s.carrier.ifEmpty { "—" }, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.mono(look, 11f, p.fg.c()))
-                Spacer(Modifier.width(6.dp))
-                SignalBars(s.level, p.fg.c())
-                Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // without phone access only the default SIM's bars can be read: say so, and where to fix it
+                val ctx = LocalContext.current
+                val canRead = remember(net) { ctx.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+                if (!canRead) Text(
+                    "Allow phone access to see each SIM, its network and VoLTE ›",
+                    Modifier.noRippleClick {
+                        runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    },
+                    style = T.sans(11f, p.primary.c(), FontWeight.SemiBold),
+                )
+                else for (s in net.sims) Row(verticalAlignment = Alignment.CenterVertically) {
+                    val tag = T.eyebrow(look, p.muted.c(), 0.8f)
+                    Text(if (net.sims.size > 1) "SIM${s.slot + 1}" else "SIM", style = tag.copy(color = if (s.data) p.primary.c() else p.muted.c()))
+                    Spacer(Modifier.width(8.dp))
+                    Text(s.carrier.ifEmpty { "No service" }, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.mono(look, 11f, p.fg.c()))
+                    Spacer(Modifier.width(8.dp))
+                    SignalBars(s.level, p.fg.c())
+                    if (s.type.isNotEmpty()) Text(s.type, Modifier.padding(start = 6.dp), style = T.sans(10.5f, p.fg.c(), FontWeight.Bold))
+                    if (s.ims.isNotEmpty()) Text(if (s.ims == "VoWiFi") "VoWiFi" else "VoLTE", Modifier.padding(start = 6.dp).border(1.dp, p.muted.c().copy(alpha = 0.6f), RoundedCornerShape(3.dp)).padding(horizontal = 3.dp), style = T.sans(8.5f, p.fg.c().copy(alpha = 0.85f), FontWeight.Bold))
+                    if (s.roaming) Text("R", Modifier.padding(start = 6.dp), style = T.sans(10.5f, p.gold.c(), FontWeight.Bold))
+                    if (s.data) Text(
+                        if (s.dataOn) "⇅ data" else "data off",
+                        Modifier.padding(start = 8.dp),
+                        style = T.sans(10.5f, if (s.dataOn) p.primary.c() else p.muted.c(), FontWeight.SemiBold)
+                            .copy(textDecoration = if (s.dataOn) null else androidx.compose.ui.text.style.TextDecoration.LineThrough),
+                    )
+                }
             }
-            Spacer(Modifier.weight(1f))
-            for (t in net.ims) Text(t, Modifier.padding(start = 6.dp), style = T.eyebrow(look, p.muted.c(), 0.8f))
-            Spacer(Modifier.width(8.dp))
             Text("󰐥", Modifier.semantics { contentDescription = "Power menu"; role = Role.Button }.noRippleClick { sys("power") }.padding(horizontal = 12.dp, vertical = 2.dp), style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
         }
         Spacer(Modifier.height(8.dp))

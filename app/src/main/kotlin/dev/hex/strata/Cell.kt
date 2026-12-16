@@ -8,7 +8,15 @@ import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 
 /** One SIM as the bar shows it: bars 0..4 and a short network label (4G, 5G, H+, E…). */
-data class Sim(val slot: Int, val carrier: String, val level: Int, val type: String, val data: Boolean)
+/**
+ * One SIM. [type] is what it is on: 2G/3G/H/H+/4G/4G+/5G (the data network, or the
+ * voice one on the SIM not carrying data). [data]: it carries mobile data;
+ * [dataOn]: mobile data is switched on at all. [ims]: VoLTE, VoWiFi or empty.
+ */
+data class Sim(
+    val slot: Int, val carrier: String, val level: Int, val type: String, val data: Boolean,
+    val ims: String = "", val dataOn: Boolean = false, val roaming: Boolean = false,
+)
 
 object Cell {
     /** VoLTE / VoWiFi have no public API; the bar service reads them off the stock status bar icons. */
@@ -29,8 +37,19 @@ object Cell {
         return subs.sortedBy { it.simSlotIndex }.map { s ->
             val t = tm.createForSubscriptionId(s.subscriptionId)
             val lvl = try { t.signalStrength?.level ?: 0 } catch (_: Exception) { 0 }
-            val type = try { label(t.dataNetworkType) } catch (_: Exception) { "" }
-            Sim(s.simSlotIndex, s.carrierName?.toString() ?: "", lvl, type, s.subscriptionId == dataSub)
+            // with data on the other SIM this one has no data network: name its voice network instead
+            val base = runCatching { label(t.dataNetworkType) }.getOrDefault("").ifEmpty { runCatching { label(t.voiceNetworkType) }.getOrDefault("") }
+            // carrier aggregation and NSA 5G only show in the display info the status bar uses
+            val type = when (shown[s.subscriptionId]) {
+                OVERRIDE_CA -> if (base == "4G") "4G+" else base
+                OVERRIDE_5G -> "5G"
+                else -> base
+            }
+            Sim(
+                s.simSlotIndex, s.carrierName?.toString() ?: "", lvl, type, s.subscriptionId == dataSub,
+                ims = imsOf(t), dataOn = runCatching { t.isDataEnabled }.getOrDefault(false),
+                roaming = runCatching { t.isNetworkRoaming }.getOrDefault(false),
+            )
         }
     }
 
@@ -47,26 +66,44 @@ object Cell {
         else -> ""
     }
 
-    /** VoLTE / VoWiFi straight from telephony's IMS calls (reflection; the stock
-     *  bar on XOS shows no icon to read). Empty when the platform blocks it. */
-    fun imsOf(c: Context): Set<String> {
-        val out = mutableSetOf<String>()
-        val tm = c.getSystemService(android.telephony.TelephonyManager::class.java) ?: return out
-        val subs = try {
-            c.getSystemService(android.telephony.SubscriptionManager::class.java).activeSubscriptionInfoList ?: emptyList()
-        } catch (_: Exception) { emptyList() }
+    /** VoLTE / VoWiFi off one SIM's IMS link (reflection; the stock bar on XOS shows no icon to read).
+     *  isVolteAvailable needs a privileged permission; IMS registered without wifi calling means LTE. */
+    private fun imsOf(t: TelephonyManager): String {
+        fun ask(name: String): Boolean = try { t.javaClass.getMethod(name).invoke(t) as Boolean } catch (_: Exception) { false }
+        return when { ask("isWifiCallingAvailable") -> "VoWiFi"; ask("isImsRegistered") -> "VoLTE"; else -> "" }
+    }
+
+    /** VoLTE / VoWiFi over all SIMs, for the bars that show one tag. */
+    fun imsOf(c: Context): Set<String> = sims(c).mapNotNullTo(mutableSetOf()) { it.ims.ifEmpty { null } }
+
+    // display info per subscription: what the status bar draws (LTE+ / 5G NSA)
+    private const val OVERRIDE_CA = 1 // TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_LTE_CA
+    private const val OVERRIDE_5G = 3 // NR_NSA; 2 (LTE advanced pro) and 5 (NR advanced) read as 5G too
+    private val shown = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+    private val listeners = mutableListOf<Pair<TelephonyManager, Any>>()
+
+    /** Follow each SIM's display info while something shows the network; [changed] on each update. */
+    @SuppressLint("MissingPermission")
+    fun watch(c: Context, on: Boolean, changed: () -> Unit) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return
+        for ((tm, cb) in listeners) runCatching { tm.unregisterTelephonyCallback(cb as android.telephony.TelephonyCallback) }
+        listeners.clear()
+        if (!on) return
+        val sm = c.getSystemService(SubscriptionManager::class.java) ?: return
+        val tm = c.getSystemService(TelephonyManager::class.java) ?: return
+        val subs = runCatching { sm.activeSubscriptionInfoList.orEmpty() }.getOrDefault(emptyList())
         for (s in subs) {
-            val t = tm.createForSubscriptionId(s.subscriptionId)
-            fun ask(name: String): Boolean = try {
-                t.javaClass.getMethod(name).invoke(t) as Boolean
-            } catch (_: Exception) { false }
-            val wifiCall = ask("isWifiCallingAvailable")
-            if (wifiCall) out += "VoWiFi"
-            // isVolteAvailable needs a privileged permission; IMS registered without
-            // wifi calling means the IMS link runs over LTE
-            else if (ask("isImsRegistered")) out += "VoLTE"
+            val id = s.subscriptionId
+            val cb = object : android.telephony.TelephonyCallback(), android.telephony.TelephonyCallback.DisplayInfoListener {
+                override fun onDisplayInfoChanged(d: android.telephony.TelephonyDisplayInfo) {
+                    val o = d.overrideNetworkType
+                    shown[id] = if (o == 2 || o == 5) OVERRIDE_5G else o
+                    changed()
+                }
+            }
+            val t = tm.createForSubscriptionId(id)
+            if (runCatching { t.registerTelephonyCallback(c.mainExecutor, cb) }.isSuccess) listeners += t to cb
         }
-        return out
     }
 
     fun toMap(c: Context) = sims(c).map {
