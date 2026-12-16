@@ -136,15 +136,18 @@ object Sys {
         _live.value = true
         main.removeCallbacks(tick)
         tick.run()
-        app.registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        app.registerReceiver(timeRx, IntentFilter().apply {
-            addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
-        })
-        app.registerReceiver(alarmRx, IntentFilter(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED))
-        readAlarm()
-        runCatching { app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCb, main) }
-        // telephony registration is binder work: never on the main thread, where a panel may be opening
-        netH.post { Cell.watch(app, true, java.util.concurrent.Executor { netH.post(it) }, ::refreshNet) }
+        // every registration is a binder call: on the net thread, so a wake's first frames don't wait on them.
+        // Receivers still deliver on the main thread; stop() queues behind this, so order holds
+        netH.post {
+            app.registerReceiver(batteryRx, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            app.registerReceiver(timeRx, IntentFilter().apply {
+                addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            })
+            app.registerReceiver(alarmRx, IntentFilter(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED))
+            readAlarm()
+            runCatching { app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(netCb, main) }
+            Cell.watch(app, true, java.util.concurrent.Executor { netH.post(it) }, ::refreshNet)
+        }
         refreshNet()
     }
 
@@ -153,11 +156,13 @@ object Sys {
         if (users == 0 || --users > 0) return
         _live.value = false
         main.removeCallbacks(tick)
-        runCatching { app.unregisterReceiver(batteryRx) }
-        runCatching { app.unregisterReceiver(timeRx) }
-        runCatching { app.unregisterReceiver(alarmRx) }
-        runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCb) }
-        netH.post { Cell.watch(app, false, null) {} }
+        netH.post {
+            runCatching { app.unregisterReceiver(batteryRx) }
+            runCatching { app.unregisterReceiver(timeRx) }
+            runCatching { app.unregisterReceiver(alarmRx) }
+            runCatching { app.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(netCb) }
+            Cell.watch(app, false, null) {}
+        }
     }
 
     /** Time as the user set it everywhere (bar, panels): 19:20 or 7:20. */
