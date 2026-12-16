@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -395,22 +396,71 @@ private fun Hint(cfg: Cfg, screen: Screen, modifier: Modifier) {
     }
 }
 
-/** Recent notifications, one card per app, newest first: tap to unlock and open. */
+/**
+ * What's playing, then recent notifications, one card per app, newest first.
+ * Tap to unlock and open; swipe a card sideways to clear it. Follows the
+ * system's lock screen choices: none at all, contents hidden, and each app's
+ * own "hide on lock screen" (secret) or redacted public version.
+ */
 @Composable
 private fun Shelf(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) {
     val ctx = LocalContext.current
     val all by dev.hex.strata.Notifs.list.collectAsState()
+    val media by dev.hex.strata.Notifs.media.collectAsState()
     val haptic = LocalHapticFeedback.current
+    val cs = rememberCoroutineScope()
+    val show = remember(all) { dev.hex.strata.Notifs.showOnLock(ctx) }
     val priv = remember(all) { dev.hex.strata.Notifs.showPrivate(ctx) }
-    val groups = remember(all) { all.filter { !it.silent }.groupBy { it.pkg }.values.toList() }
-    if (groups.isEmpty()) return
+    // cleared here, hidden at once while the listener catches up
+    val gone = remember { mutableStateMapOf<String, Boolean>() }
+    val groups = remember(all, show, gone.size) {
+        if (!show) emptyList()
+        else all.filter { !it.silent && it.vis != android.app.Notification.VISIBILITY_SECRET && it.key !in gone }
+            .groupBy { it.pkg }.values.toList()
+    }
+    val m = media
+    if (groups.isEmpty() && m == null) return
     Column(modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        for (g in groups.take(3)) {
+        if (m != null) Box(Modifier.padding(bottom = 6.dp)) { MediaCard(p, m) }
+        for (g in groups.take(3)) key(g.first().pkg) {
             val n = g.first()
+            // public ones always show; the rest only when the system allows sensitive content
+            val open = priv || n.vis == android.app.Notification.VISIBILITY_PUBLIC
+            val title = when { open && n.title.isNotEmpty() -> n.title; !open && n.pub != null -> n.pub.first; else -> n.app }
+            val body = when {
+                open -> n.text ?: n.app
+                n.pub?.second != null -> n.pub.second!!
+                g.size > 1 -> "${g.size} notifications"
+                else -> "Contents hidden"
+            }
+            val clearable = g.any { it.clearable }
+            val dx = remember { Animatable(0f) }
+            var wPx by remember { mutableFloatStateOf(1f) }
             Row(
                 Modifier
                     .padding(bottom = 6.dp)
                     .fillMaxWidth()
+                    .onSizeChanged { wPx = it.width.toFloat().coerceAtLeast(1f) }
+                    .graphicsLayer { translationX = dx.value; alpha = 1f - (kotlin.math.abs(dx.value) / wPx).coerceIn(0f, 1f) * 0.8f }
+                    .then(if (!clearable) Modifier else Modifier.pointerInput(g) {
+                        val vt = VelocityTracker()
+                        detectHorizontalDragGestures(
+                            onDragStart = { vt.resetTracking() },
+                            onHorizontalDrag = { ch, d -> ch.consume(); vt.addPosition(ch.uptimeMillis, ch.position); cs.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { dx.snapTo(dx.value + d) } },
+                            onDragEnd = {
+                                val v = vt.calculateVelocity().x
+                                val out = kotlin.math.abs(dx.value) > wPx * 0.4f || kotlin.math.abs(v) > 1200 && kotlin.math.sign(v) == kotlin.math.sign(dx.value)
+                                cs.launch {
+                                    if (out) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        dx.animateTo(kotlin.math.sign(dx.value) * wPx, spring(stiffness = 800f))
+                                        for (x in g) if (x.clearable) { gone[x.key] = true; dev.hex.strata.Notifs.dismiss(x.key) }
+                                    } else dx.animateTo(0f, spring(stiffness = 800f))
+                                }
+                            },
+                            onDragCancel = { cs.launch { dx.animateTo(0f) } },
+                        )
+                    })
                     .background(p.bg.c().copy(alpha = 0.62f), RoundedCornerShape(20.dp))
                     .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); lift(); host.unlockOpen(n.key) }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -426,13 +476,13 @@ private fun Shelf(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) 
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(if (priv && n.title.isNotEmpty()) n.title else n.app, maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(14f, p.fg.c(), FontWeight.SemiBold))
-                    Text(
-                        if (priv) n.text ?: n.app else if (g.size > 1) "${g.size} notifications" else "Unlock to see",
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(13f, p.fg.c().copy(alpha = 0.75f)),
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(14f, p.fg.c(), FontWeight.SemiBold))
+                        Text(" · ${ago(n.time)}", maxLines = 1, style = T.sans(12f, p.fg.c().copy(alpha = 0.55f)))
+                    }
+                    Text(body, maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(13f, p.fg.c().copy(alpha = 0.75f)))
                 }
-                if (g.size > 1 && priv) Text(
+                if (g.size > 1) Text(
                     "${g.size}",
                     Modifier.padding(start = 8.dp).background(p.fg.c().copy(alpha = 0.1f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
                     style = T.sans(12f, p.fg.c(), FontWeight.SemiBold),

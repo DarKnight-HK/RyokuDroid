@@ -473,12 +473,12 @@ private fun Brightness(p: Pal) {
 }
 
 @Composable
-private fun MediaCard(p: Pal, m: dev.hex.strata.Media) {
+internal fun MediaCard(p: Pal, m: dev.hex.strata.Media) {
     val look = LocalLook.current
     val haptic = LocalHapticFeedback.current
     @Composable
     fun btn(g: String, a: String, size: Float = 20f) = Text(
-        g, Modifier.noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); Notifs.mediaAction(a) }.padding(8.dp),
+        g, Modifier.noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); Notifs.mediaAction(a) }.padding(12.dp),
         style = T.mono(look, size, p.fg.c()).copy(fontFamily = Fonts.mono),
     )
     Row(Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.6f), RoundedCornerShape(T.radius(look))).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -500,7 +500,7 @@ private fun MediaCard(p: Pal, m: dev.hex.strata.Media) {
 
 private fun sans(size: Float, c: Color, w: FontWeight = FontWeight.Normal) = T.sans(size, c, w)
 
-private fun ago(t: Long): String {
+internal fun ago(t: Long): String {
     val m = (System.currentTimeMillis() - t) / 60_000
     return when {
         m < 1 -> "now"

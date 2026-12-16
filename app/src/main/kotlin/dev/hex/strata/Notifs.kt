@@ -42,6 +42,10 @@ data class Notif(
     val progress: Triple<Int, Int, Boolean>?,
     val msgs: List<Pair<String, String>>,
     val actions: List<NAction>,
+    /** What it may show on the lock: Notification.VISIBILITY_* after the user's per-channel choice. */
+    val vis: Int = Notification.VISIBILITY_PRIVATE,
+    /** The app's own redacted title and text for the lock, when it gave one. */
+    val pub: Pair<String, String?>? = null,
 )
 
 data class Media(val title: String, val artist: String, val pkg: String, val playing: Boolean, val art: Bitmap?)
@@ -96,6 +100,9 @@ object Notifs {
     }
 
     /** The system's "show sensitive content on the lock screen" choice. */
+    /** The system's "show notifications on the lock screen" choice. */
+    fun showOnLock(c: Context) = Settings.Secure.getInt(c.contentResolver, "lock_screen_show_notifications", 1) == 1
+
     fun showPrivate(c: Context) = Settings.Secure.getInt(c.contentResolver, "lock_screen_allow_private_notifications", 1) == 1
 
     fun refresh() {
@@ -143,7 +150,10 @@ object Notifs {
     private fun card(s: NotificationListenerService, sbn: StatusBarNotification, ranking: NotificationListenerService.RankingMap?, r: NotificationListenerService.Ranking): Notif {
                 val n = sbn.notification
                 val e = n.extras
-                val silent = ranking?.getRanking(sbn.key, r) == true && r.importance <= NotificationManager.IMPORTANCE_LOW
+                val ranked = ranking?.getRanking(sbn.key, r) == true
+                val silent = ranked && r.importance <= NotificationManager.IMPORTANCE_LOW
+                val ov = if (ranked) r.lockscreenVisibilityOverride else NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE
+                val pe = n.publicVersion?.extras
                 val msgs = e.getParcelableArray(Notification.EXTRA_MESSAGES, android.os.Parcelable::class.java)?.mapNotNull {
                     val b = it as? android.os.Bundle ?: return@mapNotNull null
                     @Suppress("DEPRECATION")
@@ -170,6 +180,8 @@ object Notifs {
                     progress = if (pmax > 0 || indet) Triple(e.getInt(Notification.EXTRA_PROGRESS, 0), pmax, indet) else null,
                     msgs = msgs,
                     actions = (n.actions ?: emptyArray()).map { NAction(it.title?.toString() ?: "", it.remoteInputs?.any { ri -> ri.allowFreeFormInput } == true) },
+                    vis = if (ov != NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE) ov else n.visibility,
+                    pub = pe?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }?.let { it to pe.getCharSequence(Notification.EXTRA_TEXT)?.toString() },
                 )
     }
 
