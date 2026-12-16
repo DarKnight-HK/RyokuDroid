@@ -27,9 +27,39 @@ object Store {
     /** Call once from Application.onCreate: settings are read before anything draws. */
     fun init(ctx: Context) {
         app = ctx.applicationContext
+        importFlutter()
         p.getString("cfg", null)?.let { raw ->
             runCatching { _cfg.value = Cfg.fromJson(JSONObject(raw)) }
         }
+    }
+
+    /**
+     * Once, on the first start after replacing the Flutter app (same app id, so
+     * its files are still here): carry its settings, lists and vault across.
+     */
+    private fun importFlutter() {
+        if (p.getBoolean("imported", false)) return
+        val f = app.getSharedPreferences("FlutterSharedPreferences", 0)
+        val e = p.edit().putBoolean("imported", true)
+        if (p.getString("cfg", null) == null) {
+            for (k in listOf("cfg", "ws", "freq", "vault")) f.getString("flutter.$k", null)?.let { e.putString(k, it) }
+            for (k in listOf("hidden", "pinned", "recent", "ccTiles")) flutterList(f.getString("flutter.$k", null))?.let { e.putString(k, JSONArray(it).toString()) }
+            // its setup page was already seen
+            if (f.contains("flutter.cfg")) e.putBoolean("setupSeen", true)
+        }
+        e.commit()
+    }
+
+    /** shared_preferences string lists: a marker, then JSON (new) or a serialized Java list (old). */
+    internal fun flutterList(raw: String?): List<String>? {
+        if (raw == null) return null
+        val mark = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu"
+        if (!raw.startsWith(mark)) return null
+        val rest = raw.removePrefix(mark)
+        return runCatching {
+            if (rest.startsWith("!")) JSONArray(rest.substring(1)).let { a -> (0 until a.length()).map { a.getString(it) } }
+            else java.io.ObjectInputStream(android.util.Base64.decode(rest, 0).inputStream()).use { (it.readObject() as List<*>).map { x -> x.toString() } }
+        }.getOrNull()
     }
 
     suspend fun set(c: Cfg, recolor: Boolean = false) {

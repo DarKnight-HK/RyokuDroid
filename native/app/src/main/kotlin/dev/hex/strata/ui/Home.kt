@@ -53,6 +53,11 @@ import dev.hex.strata.Screen
 import dev.hex.strata.Store
 import dev.hex.strata.Sys
 import kotlinx.coroutines.launch
+import dev.hex.strata.Wall
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.focus.onFocusChanged
+import kotlinx.coroutines.delay
+import dev.hex.strata.Vault
 import kotlin.math.abs
 
 private val kanjiNum = listOf("一", "二", "三", "四", "五", "六")
@@ -65,6 +70,8 @@ interface HomeHost {
     fun editLock()
     /** Settings. */
     fun settings()
+    /** The vault, after its gesture. */
+    fun vault()
 }
 
 /** The user's lists: dock, workspaces, hidden apps, recents and launch counts. */
@@ -162,6 +169,8 @@ fun Home(host: HomeHost) {
     val byPkg = remember(apps) { apps.associateBy { it.pkg } }
     val lists = remember { Lists() }
     LaunchedEffect(apps) { lists.defaultPins(apps) }
+    // the vault hides and shows apps from its own screen
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { lists.hidden = Store.hidden; onPauseOrDispose { } }
     CompositionLocalProvider(LocalLists provides lists) { HomeBody(host, cfg, apps, byPkg, lists) }
 }
 
@@ -201,6 +210,14 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
 
     // long-press menu: the app, and the workspace it was pressed on
     var menuFor by remember { mutableStateOf<Pair<App, Int?>?>(null) }
+    // a picture for an app's icon; held here since the menu closes before the picker returns
+    var iconFor by remember { mutableStateOf<String?>(null) }
+    val pickIcon = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        val pkg = iconFor
+        if (uri != null && pkg != null) scope.launch {
+            Wall.iconFrom(uri, pkg)?.let { Store.set(Store.cfg.value.withIconOverride(pkg, "image", it)) }
+        }
+    }
     fun menu(a: App, onWs: Int? = null) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         menuFor = a to onWs
@@ -263,9 +280,11 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             // claim the down and starve the drawer swipe
             // widgets in edit mode: claims only touches that land on one
             .editGestures(es, editCallbacks, haptic)
+            .vaultGestures { if (!es.editing) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); host.vault() } }
             // taps and long presses are only watched, never consumed: a detector
             // here would claim the down and starve the drawer swipe
             .pointerInput(cfg.tapLock) {
+                var pendingLock: kotlinx.coroutines.Job? = null
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var up: androidx.compose.ui.input.pointer.PointerInputChange? = null
@@ -287,7 +306,13 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                         if (!u.isConsumed && es.dragPkg == null) exitEdit()
                         return@awaitEachGesture
                     }
-                    if (cfg.tapLock && taps.tap(u.position)) host.lock()
+                    // a third tap means the vault's triple tap: hold the lock until that can't come
+                    if (pendingLock?.isActive == true) { pendingLock?.cancel(); pendingLock = null; return@awaitEachGesture }
+                    if (cfg.tapLock && taps.tap(u.position)) {
+                        val v = Vault.cfg.value
+                        if (v.armed && "triple" in v.gestures) pendingLock = scope.launch { delay(380); host.lock() }
+                        else host.lock()
+                    }
                 }
             }
             .pointerInput(es.editing) {
@@ -435,7 +460,10 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         }
         if (es.editing) Guides(es, p)
         menuFor?.let { (a, onWs) ->
-            AppMenu(a, onWs, lists, p, { menuFor = null }, host)
+            AppMenu(a, onWs, lists, p, { menuFor = null }, host) {
+                iconFor = it
+                pickIcon.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
         }
         // the icon being carried, under the finger
         es.dragPkg?.let { pkg ->
@@ -760,7 +788,7 @@ fun Modifier.noRippleClick(on: () -> Unit) = composed {
 
 /** Long-press menu for an app: a panel at thumb height over a dim veil. */
 @Composable
-private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit, host: HomeHost) {
+private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit, host: HomeHost, pickIcon: (String) -> Unit) {
     val look = LocalLook.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     @Composable
@@ -781,10 +809,26 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
             padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp),
         ) {
             Column {
+                // the name is the rename field: tap it and type
+                val scope = rememberCoroutineScope()
+                var name by remember(a.pkg) { mutableStateOf(a.label) }
+                fun rename() {
+                    val t = name.trim()
+                    val c = Store.cfg.value
+                    scope.launch { Store.set(c.withIconOverride(a.pkg, "label", if (t.isEmpty() || t == a.sysLabel) null else t)) }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AppIcon(a, 34.dp)
+                    Box(Modifier.noRippleClick {
+                        pickIcon(a.pkg)
+                    }) { AppIcon(a, 34.dp) }
                     Spacer(Modifier.width(12.dp))
-                    Text(a.label, style = T.mono(look, 15f, p.fg.c(), FontWeight.Bold))
+                    androidx.compose.foundation.text.BasicTextField(
+                        name, { name = it }, Modifier.weight(1f).onFocusChanged { if (!it.isFocused && name.trim() != a.label) rename() },
+                        singleLine = true, textStyle = T.mono(look, 15f, p.fg.c(), FontWeight.Bold), cursorBrush = SolidColor(p.primary.c()),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { rename(); close() }),
+                    )
+                    Text("✎", style = T.mono(look, 13f, p.muted.c()))
                 }
                 Spacer(Modifier.height(6.dp))
                 item("力", if (a.pkg in lists.pinned) "unpin from dock" else "pin to dock") { lists.togglePin(a.pkg) }
@@ -805,6 +849,12 @@ private fun AppMenu(a: App, onWs: Int?, lists: Lists, p: Pal, close: () -> Unit,
                 Spacer(Modifier.height(4.dp))
                 if (onWs != null) item("外", "remove from workspace") { lists.removeFromWorkspace(a.pkg) }
                 item("隠", "hide from drawer") { lists.toggleHidden(a.pkg) }
+                item("絵", if (Store.cfg.value.iconImage(a.pkg) != null) "another picture" else "use a picture") {
+                    pickIcon(a.pkg)
+                }
+                if (Store.cfg.value.iconOverrides[a.pkg] != null) item("戻", "back to the app's own icon and name") {
+                    scope.launch { Store.set(Store.cfg.value.withIconOverride(a.pkg, "image", null).withIconOverride(a.pkg, "label", null)) }
+                }
                 item("情", "app info") {
                     ctx.startActivity(
                         android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + a.pkg))

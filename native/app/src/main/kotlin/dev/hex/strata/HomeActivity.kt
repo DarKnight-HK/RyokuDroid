@@ -36,6 +36,8 @@ class HomeActivity : ComponentActivity(), HomeHost {
             override fun handleOnBackPressed() = HomeKey.handler()
         })
         setContent { StrataTheme { Home(this) } }
+        if (savedInstanceState == null && !getSharedPreferences("strata", 0).getBoolean("setupSeen", false))
+            startActivity(Intent(this, SettingsActivity::class.java).putExtra("firstRun", true))
         // grids measured once per wallpaper: brightness for ink, coverage for depth
         lifecycleScope.launch { Store.migrateLum(); Store.migrateDepth() }
     }
@@ -74,6 +76,8 @@ class HomeActivity : ComponentActivity(), HomeHost {
     }
 
     /** The system's own app-open motion: the window grows out of the tapped icon. */
+    override fun vault() = startActivity(Intent(this, VaultActivity::class.java))
+
     override fun launch(app: App, from: Rect?) {
         val i = packageManager.getLaunchIntentForPackage(app.pkg) ?: return
         val opts = from?.let {

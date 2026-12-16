@@ -209,7 +209,7 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
     }
 }
 
-private fun lerpColorC(a: Color, b: Color, t: Float) = androidx.compose.ui.graphics.lerp(a, b, t)
+internal fun lerpColorC(a: Color, b: Color, t: Float) = androidx.compose.ui.graphics.lerp(a, b, t)
 
 @Composable
 private fun Look(c: Cfg, s: Ui, host: SettingsHost, put: (Cfg, Boolean) -> Any) {
@@ -320,7 +320,7 @@ private fun LockWidgetList(c: Cfg, set: (List<String>) -> Unit) {
 }
 
 /** Android-Settings-style building blocks in the palette's colours. */
-private class Ui(val p: Pal) {
+internal class Ui(val p: Pal) {
     @Composable
     fun Card(content: @Composable ColumnScope.() -> Unit) = Column(
         Modifier.padding(bottom = 20.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(lerpColorC(p.bg.c(), p.fg.c(), 0.05f)),

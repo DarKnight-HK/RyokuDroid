@@ -4,6 +4,7 @@
     <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
     <uses-permission android:name="android.permission.SET_WALLPAPER"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
@@ -36,6 +37,13 @@
             android:exported="false"
             android:taskAffinity="dev.hex.strata.lock"
             android:excludeFromRecents="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity
+            android:name=".VaultActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="dev.hex.strata.vault"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"/>
         <activity

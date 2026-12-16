@@ -200,6 +200,30 @@ object Wall {
         }
     }
 
+    /**
+     * A picture for one app's icon: centre square, 256 px, saved once, so the
+     * drawer never decodes a whole photo per icon.
+     */
+    suspend fun iconFrom(uri: Uri, pkg: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+            var sample = 1
+            while (minOf(o.outWidth, o.outHeight) / (sample * 2) >= 256) sample *= 2
+            val b = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })!!
+            val side = minOf(b.width, b.height)
+            val sq = Bitmap.createBitmap(b, (b.width - side) / 2, (b.height - side) / 2, side, side)
+            val out = Bitmap.createScaledBitmap(sq, 256, 256, true)
+            val dir = File(app.filesDir, "icons").apply { mkdirs() }
+            dir.listFiles { f -> f.name.startsWith("$pkg-") }?.forEach { it.delete() }
+            // a fresh name each time: AppIcon remembers its decode by path
+            val f = File(dir, "$pkg-${System.currentTimeMillis()}.png")
+            f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            f.absolutePath
+        }.getOrNull()
+    }
+
     private fun decode(path: String): Bitmap? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, o)

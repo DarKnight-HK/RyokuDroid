@@ -7,6 +7,7 @@ class StrataApp : Application() {
         super.onCreate()
         Store.init(this)
         Wall.init(this)
+        Vault.init(this)
         Apps.init(this)
     }
 }
