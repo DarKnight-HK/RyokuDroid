@@ -6,6 +6,7 @@ class StrataApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Store.init(this)
+        Wall.init(this)
         Apps.init(this)
     }
 }

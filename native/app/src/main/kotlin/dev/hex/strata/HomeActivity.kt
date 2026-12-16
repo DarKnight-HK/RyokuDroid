@@ -48,6 +48,10 @@ class HomeActivity : ComponentActivity(), HomeHost {
             BarService.instance?.let { LockOverlay.show(it) }
             return
         }
+        intent.getStringExtra("debugSettings")?.takeIf { applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0 }?.let {
+            startActivity(Intent(this, SettingsActivity::class.java).putExtra("page", it.ifEmpty { null }))
+            return
+        }
         if (Intent.ACTION_MAIN == intent.action) HomeKey.handler()
     }
 
@@ -90,4 +94,6 @@ class HomeActivity : ComponentActivity(), HomeHost {
     override fun lock() { BarService.instance?.action("lock") }
 
     override fun editLock() = LockActivity.open(this, edit = true)
+
+    override fun settings() = startActivity(android.content.Intent(this, SettingsActivity::class.java))
 }

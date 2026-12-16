@@ -1,0 +1,214 @@
+package dev.hex.strata
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.mlkit.common.MlKitException
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * 壁 — the wallpaper pipeline. The picture shows at once; palette, blurred
+ * backdrop and brightness grid land next; the depth cutout (slower, may need
+ * the ML model download) last. The newest apply wins.
+ */
+object Wall {
+    private lateinit var app: Context
+    private const val MAX_SIDE = 2800 // ≥ screen-cover size: the cutout must be as sharp as the wall
+    private var gen = 0
+
+    /** What the pipeline is doing right now, for a line under a settings title. */
+    private val _status = MutableStateFlow<String?>(null)
+    val status: StateFlow<String?> = _status
+
+    fun init(c: Context) {
+        app = c.applicationContext
+        _source.value = app.getSharedPreferences("walls", 0).getString("source", null)
+    }
+
+    /** Which collection file the current wallpaper came from (the applied copy is resized). */
+    private val _source = MutableStateFlow<String?>(null)
+    val source: StateFlow<String?> = _source
+
+    /** The user's collection: walls downloaded or picked, kept between uses. */
+    val dir: File get() = (app.getExternalFilesDir("walls") ?: File(app.filesDir, "walls")).apply { mkdirs() }
+
+    /** Copy a picked image into app storage: no long-lived URI grants, fast file reads. */
+    suspend fun copyIn(uri: Uri, name: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val out = File(app.filesDir, "$name-${System.currentTimeMillis()}")
+            app.filesDir.listFiles { f -> f.name.startsWith("$name-") }?.forEach { it.delete() }
+            app.contentResolver.openInputStream(uri)!!.use { i -> out.outputStream().use { i.copyTo(it) } }
+            out.absolutePath
+        }.getOrNull()
+    }
+
+    /** Full pipeline; returns an error line, or null when all went through. */
+    // the work outlives the screen that asked for it: leaving the picker mustn't cancel the cutout
+    private val work = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    suspend fun apply(src: String): String? = work.async { applyNow(src) }.await()
+
+    private suspend fun applyNow(src: String): String? {
+        val g = ++gen
+        _source.value = src
+        app.getSharedPreferences("walls", 0).edit().putString("source", src).apply()
+        _status.value = "applying…"
+        val path = withContext(Dispatchers.IO) { fit(src) }
+        if (g != gen) return null
+        sysWall(path)
+        val base = Store.cfg.value.copy(wall = path, subject = null, subjectRows = emptyList(), wallLum = emptyList(), wallX = 0.0, wallY = 0.0, wallZoom = 1.0)
+        Store.preview(base) // on screen now; saved with the rest below
+        val (pal, blur, lum) = coroutineScope {
+            val pal = async { Store.resolvePal(base) }
+            val blur = async(Dispatchers.IO) { blur(path) }
+            val lum = async { Store.lumGrid(withContext(Dispatchers.IO) { File(path).readBytes() }) }
+            Triple(pal.await(), blur.await(), lum.await())
+        }
+        if (g != gen) return null
+        Store.set(Store.cfg.value.copy(pal = pal, blur = blur, wallLum = lum))
+        return cutout(g)
+    }
+
+    /** Cut the subject out of the current wallpaper again. */
+    suspend fun recut(): String? = work.async { cutout(++gen) }.await()
+
+    private suspend fun cutout(g: Int): String? {
+        val wall = Store.cfg.value.wall ?: return null.also { _status.value = null }
+        _status.value = "cutting subject…"
+        val r = runCatching { cut(wall) }
+        if (g != gen) return null
+        return r.fold(
+            { (subject, rows) -> Store.set(Store.cfg.value.copy(subject = subject, subjectRows = rows, depth = true)); _status.value = null; null },
+            { e -> (e.message ?: "depth cut failed").also { _status.value = it } },
+        )
+    }
+
+    /** A cutout PNG the user picked: its own grid. */
+    suspend fun setSubject(path: String) {
+        val rows = withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 4 })?.let { Store.coverage(it).also { _ -> it.recycle() } } }.getOrNull()
+        } ?: emptyList()
+        Store.set(Store.cfg.value.copy(subject = path, subjectRows = rows, depth = true))
+    }
+
+    /** Back to the bundled wallpaper. */
+    suspend fun reset() {
+        ++gen
+        _status.value = null
+        Store.set(Store.cfg.value.copy(wall = null, subject = null, blur = null, subjectRows = emptyList(), wallLum = emptyList(), wallX = 0.0, wallY = 0.0, wallZoom = 1.0), recolor = true)
+        Store.migrateLum()
+        Store.migrateDepth()
+    }
+
+    /** The system wallpaper shows behind recents and app transitions: keep it the same picture. */
+    private fun sysWall(path: String) = Thread {
+        runCatching {
+            java.io.FileInputStream(path).use {
+                android.app.WallpaperManager.getInstance(app).setStream(it, null, true,
+                    android.app.WallpaperManager.FLAG_SYSTEM or android.app.WallpaperManager.FLAG_LOCK)
+            }
+        }
+    }.start()
+
+    /** Huge pictures scaled down to just cover the screen (with overscan), so every decode stays cheap. */
+    private fun fit(path: String): String = runCatching {
+        val m = app.resources.displayMetrics
+        val sw = minOf(m.widthPixels, m.heightPixels) * 1.12f
+        val sh = maxOf(m.widthPixels, m.heightPixels) * 1.12f
+        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, b)
+        val cover = maxOf(sw / b.outWidth, sh / b.outHeight)
+        if (b.outWidth <= 0 || cover >= 0.8f) return path
+        var sample = 1
+        while (b.outWidth / (sample * 2) >= sw && b.outHeight / (sample * 2) >= sh) sample *= 2
+        val src = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        val k = maxOf(sw / src.width, sh / src.height)
+        val out = Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true)
+        clean("fit-")
+        val f = File(app.filesDir, "fit-${System.currentTimeMillis()}.jpg")
+        f.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 94, it) }
+        if (out !== src) out.recycle()
+        src.recycle()
+        f.absolutePath
+    }.getOrDefault(path)
+
+    /** Pre-blurred copy for panel backdrops: down to 1/16, bilinear back up to 540px. */
+    private fun blur(path: String): String? = runCatching {
+        val src = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = 8 })
+        val tiny = Bitmap.createScaledBitmap(src, 34, (34f * src.height / src.width).toInt().coerceAtLeast(1), true)
+        val mid = Bitmap.createScaledBitmap(tiny, 135, (135f * src.height / src.width).toInt(), true)
+        val big = Bitmap.createScaledBitmap(mid, 540, (540f * src.height / src.width).toInt(), true)
+        clean("blur-")
+        val out = File(app.filesDir, "blur-${System.currentTimeMillis()}.jpg")
+        out.outputStream().use { big.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+        listOf(src, tiny, mid, big).distinct().forEach { it.recycle() }
+        out.absolutePath
+    }.getOrNull()
+
+    /** Older generated files, keeping recent ones an apply still in flight may use. */
+    private fun clean(prefix: String) {
+        val old = System.currentTimeMillis() - 120_000
+        app.filesDir.listFiles { f -> f.name.startsWith(prefix) && f.lastModified() < old }?.forEach { it.delete() }
+    }
+
+    /** ML Kit subject segmentation, on device. The model may still be downloading: retry for a minute. */
+    private suspend fun cut(wallPath: String): Pair<String, List<Double>> {
+        val seg = SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundBitmap().build())
+        try {
+            runCatching { ModuleInstall.getClient(app).installModules(ModuleInstallRequest.newBuilder().addApi(seg).build()).await() }
+                .onFailure { throw Exception("model download failed: ${it.message}") }
+            val bmp = withContext(Dispatchers.IO) { decode(wallPath) } ?: throw Exception("cannot read image")
+            var attempt = 0
+            while (true) {
+                try {
+                    val fg = seg.process(InputImage.fromBitmap(bmp, 0)).await().foregroundBitmap
+                        ?: throw Exception("no subject found in this wallpaper")
+                    return withContext(Dispatchers.IO) {
+                        app.filesDir.listFiles { f -> f.name.startsWith("subject-") }?.forEach { it.delete() }
+                        val out = File(app.filesDir, "subject-${System.currentTimeMillis()}.png")
+                        out.outputStream().use { fg.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        val rows = Store.coverage(fg)
+                        fg.recycle(); bmp.recycle()
+                        out.absolutePath to rows
+                    }
+                } catch (e: MlKitException) {
+                    if (e.errorCode != MlKitException.UNAVAILABLE || ++attempt >= 20) {
+                        bmp.recycle()
+                        throw Exception(if (e.errorCode == MlKitException.UNAVAILABLE) "model still downloading, try again in a minute" else e.message)
+                    }
+                    delay(3000)
+                }
+            }
+        } finally {
+            seg.close()
+        }
+    }
+
+    private fun decode(path: String): Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, o)
+        var sample = 1
+        while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= MAX_SIDE) sample *= 2
+        val b = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val side = maxOf(b.width, b.height)
+        if (side <= MAX_SIDE) return b
+        val k = MAX_SIDE.toFloat() / side
+        return Bitmap.createScaledBitmap(b, (b.width * k).toInt(), (b.height * k).toInt(), true).also { if (it !== b) b.recycle() }
+    }
+}

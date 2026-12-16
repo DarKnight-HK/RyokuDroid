@@ -41,6 +41,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     // tonal palettes (same Celebi + Score + TonalSpot pipeline as matugen)
     implementation("com.google.android.material:material:1.13.0")
+    // subject cutout on device; the model comes from Play services
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")

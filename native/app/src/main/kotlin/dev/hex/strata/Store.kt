@@ -126,7 +126,7 @@ object Store {
         if (_cfg.value.subject == c.subject && _cfg.value.wall == c.wall) set(_cfg.value.copy(subjectRows = g))
     }
 
-    private fun coverage(fg: Bitmap): List<Double> {
+    fun coverage(fg: Bitmap): List<Double> {
         val rows = 40
         val cols = 10
         val out = ArrayList<Double>(rows * cols + 1)

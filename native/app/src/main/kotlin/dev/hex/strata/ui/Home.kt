@@ -63,6 +63,8 @@ interface HomeHost {
     fun lock()
     /** The lock screen editor. */
     fun editLock()
+    /** Settings. */
+    fun settings()
 }
 
 /** The user's lists: dock, workspaces, hidden apps, recents and launch counts. */
@@ -380,6 +382,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                         sheets.show { WidgetGallery(home = true) { id -> sheets.close(); addWidget(scope, es, id) } }
                     }
                     EditTool("錠", "lock", p, modifier = Modifier.weight(1f)) { exitEdit(); host.editLock() }
+                    EditTool("設", "settings", p, modifier = Modifier.weight(1f)) { exitEdit(); host.settings() }
                     EditTool("完", "done", p, strong = true, modifier = Modifier.weight(1f)) { exitEdit() }
                 },
             ) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
@@ -518,7 +521,7 @@ class TapCounter {
 }
 
 /** The subject would hide the home clock: draw it in front instead. */
-private fun clockBuried(c: Cfg, wPx: Float, hPx: Float, density: Float, box: androidx.compose.ui.unit.IntSize?): Boolean {
+internal fun clockBuried(c: Cfg, wPx: Float, hPx: Float, density: Float, box: androidx.compose.ui.unit.IntSize?): Boolean {
     if ("clock" !in c.homeWidgets || c.clockAlwaysBehind(home = true)) return false
     val at = c.placeOf("clock", home = true)!!
     val sc = c.clockSize(home = true)

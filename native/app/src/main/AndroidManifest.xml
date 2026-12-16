@@ -2,6 +2,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
     <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
+    <uses-permission android:name="android.permission.SET_WALLPAPER"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
@@ -34,6 +36,12 @@
             android:exported="false"
             android:taskAffinity="dev.hex.strata.lock"
             android:excludeFromRecents="true"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:taskAffinity="dev.hex.strata.settings"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize"/>
         <activity
