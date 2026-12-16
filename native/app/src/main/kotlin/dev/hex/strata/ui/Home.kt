@@ -357,7 +357,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         }
 
         // status bar where the system one used to be
-        TopBar(cfg, wPx, hPx, Modifier.align(Alignment.TopCenter).graphicsLayer { translationY = -size.height * 1.2f * sheet.value })
+        TopBar(cfg, wPx, hPx, Modifier.align(Alignment.TopCenter).graphicsLayer { translationY = -size.height * 1.2f * maxOf(sheet.value, cc.value) })
 
         // workspace switcher and dock, thumb reach
         Column(
@@ -365,7 +365,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
-                .graphicsLayer { translationY = size.height * 1.3f * sheet.value },
+                .graphicsLayer { translationY = size.height * 1.3f * maxOf(sheet.value, cc.value) },
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             WorkspaceBar(pages, pager.currentPage, p, lists.ws.size < 5, { scope.launch { pager.animateScrollToPage(it) } }, lists::addWorkspace, es)
@@ -383,17 +383,6 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                     EditTool("完", "done", p, strong = true, modifier = Modifier.weight(1f)) { exitEdit() }
                 },
             ) { haptic.performHapticFeedback(HapticFeedbackType.LongPress); settle(1f) }
-        }
-
-        // control center, composed only while pulled
-        HomeKey.cc = { if (cc.value == 0f && !es.editing) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ccTo(1f) } }
-        if (cc.value > 0f) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height }) {
-            ControlCenter(
-                onDrag = { dy -> scope.launch { cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
-                // let go after pushing it up: a fifth of the way, or any upward flick, puts it away
-                onDragEnd = { v -> ccTo(if (v < -250 || (v <= 300 && cc.value < 0.8f)) 0f else 1f, v / (hPx * 0.6f)) },
-                onClose = { ccTo(0f) },
-            )
         }
 
         // the drawer: not composed at all while closed
@@ -451,6 +440,17 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                 Box(Modifier.graphicsLayer { translationX = es.dragAt.x - 29.dp.toPx(); translationY = es.dragAt.y - 29.dp.toPx(); scaleX = 1.1f; scaleY = 1.1f }) { AppIcon(a, 58.dp) }
             }
         }
+        // control center, composed only while pulled
+        HomeKey.cc = { if (cc.value == 0f && !es.editing) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ccTo(1f) } }
+        if (cc.value > 0f) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height }) {
+            ControlCenter(
+                onDrag = { dy -> scope.launch { cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
+                // let go after pushing it up: a fifth of the way, or any upward flick, puts it away
+                onDragEnd = { v -> ccTo(if (v < -250 || (v <= 300 && cc.value < 0.8f)) 0f else 1f, v / (hPx * 0.6f)) },
+                onClose = { ccTo(0f) },
+            )
+        }
+
         SheetLayer(sheets)
     }
 }

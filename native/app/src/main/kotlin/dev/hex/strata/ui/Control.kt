@@ -168,7 +168,8 @@ fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: 
     val access = remember { Notifs.access(ctx) }
     DisposableEffect(access) {
         if (access) Notifs.watch(true)
-        onDispose { if (access) Notifs.watch(false) }
+        Sys.start(ctx) // the clock and network tick while it is open, wherever it is drawn
+        onDispose { if (access) Notifs.watch(false); Sys.stop() }
     }
     // a list pushed past its end hands the rest of the swipe to the panel
     val conn = remember {
@@ -229,6 +230,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit) {
     val look = LocalLook.current
     val haptic = LocalHapticFeedback.current
     var states by remember { mutableStateOf(Sw.states(ctx)) }
+    remember { Torch.has(ctx) } // start watching now: the camera service reports the torch at once
     var order by remember { mutableStateOf(Store.ccTiles) }
     var editing by remember { mutableStateOf(false) }
     val dnd by Notifs.dnd.collectAsState()
@@ -286,7 +288,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Text(tileGlyphs[k]!!, style = T.mono(look, 18f, if (lit) p.bg.c() else p.fg.c()))
+            Text(tileGlyphs[k]!!, style = T.mono(look, 18f, if (lit) p.bg.c() else p.fg.c()).copy(fontFamily = Fonts.mono))
             Spacer(Modifier.height(4.dp))
             Text(T.label(look, k), maxLines = 1, style = T.caption(look, if (lit) p.bg.c() else p.muted.c(), 0.8f))
         }
@@ -309,7 +311,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit) {
             Spacer(Modifier.weight(1f))
             for (t in net.ims) Text(t, Modifier.padding(start = 6.dp), style = T.eyebrow(look, p.muted.c(), 0.8f))
             Spacer(Modifier.width(8.dp))
-            Text("󰐥", Modifier.noRippleClick { sys("power") }, style = T.mono(look, 16f, p.primary.c()))
+            Text("󰐥", Modifier.noRippleClick { sys("power") }, style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -370,7 +372,7 @@ private fun Brightness(p: Pal) {
         Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.55f), RoundedCornerShape(T.radius(look))).padding(horizontal = 14.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("󰃟", style = T.mono(look, 16f, p.primary.c()))
+        Text("󰃟", style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
         Slider(
             v, {
                 v = it
@@ -398,7 +400,7 @@ private fun MediaCard(p: Pal, m: dev.hex.strata.Media) {
     @Composable
     fun btn(g: String, a: String, size: Float = 20f) = Text(
         g, Modifier.noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); Notifs.mediaAction(a) }.padding(8.dp),
-        style = T.mono(look, size, p.fg.c()),
+        style = T.mono(look, size, p.fg.c()).copy(fontFamily = Fonts.mono),
     )
     Row(Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.6f), RoundedCornerShape(T.radius(look))).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
         val art = m.art

@@ -355,7 +355,10 @@ class BarService : AccessibilityService() {
         HomeActivity.front?.let { it.pullCc(); return }
         if (CcOverlay.open(this, follow)) ccOver = fg
     }
-    private var ccOver = "" // app in front when the panel opened
+    private var ccOver = ""
+
+    /** The panel went away: the bar takes the app's colour again. */
+    fun closed() { update(); retint() } // app in front when the panel opened
 
     /** SystemUI ignores a collapse while its open animation runs: keep asking until it's down. */
     private fun collapseShade(n: Int) {

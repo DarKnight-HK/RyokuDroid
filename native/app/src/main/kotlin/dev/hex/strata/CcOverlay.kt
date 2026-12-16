@@ -54,7 +54,11 @@ object CcOverlay {
     fun focus(c: Context, on: Boolean) = host.focus(c, on)
 
     /** Instantly, no animation: an app or the stock shade is opening. */
-    fun hide(c: Context) { if (host.showing) host.hide(c) }
+    fun hide(c: Context) {
+        if (!host.showing) return
+        host.hide(c)
+        BarService.instance?.closed()
+    }
 
     @Composable
     private fun Panel() {

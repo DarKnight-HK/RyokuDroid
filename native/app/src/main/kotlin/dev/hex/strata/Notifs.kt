@@ -85,8 +85,7 @@ object Notifs {
 
     /** Notification access granted; rebinds the listener if it was dropped (after an update). */
     fun access(c: Context): Boolean {
-        val on = Settings.Secure.getString(c.contentResolver, "enabled_notification_listeners")
-            ?.contains(ComponentName(c, NotifService::class.java).flattenToString()) == true
+        val on = c.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(ComponentName(c, NotifService::class.java))
         if (on && NotifService.instance == null) NotificationListenerService.requestRebind(ComponentName(c, NotifService::class.java))
         return on
     }
