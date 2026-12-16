@@ -81,7 +81,12 @@ object Notifs {
         if (on) refresh()
     }
 
-    fun changed() { if (watchers > 0) main.post { refresh() } }
+    private val again = Runnable { refresh() }
+    /** Bursts (a chat app posting five at once, a progress bar ticking) become one read. */
+    fun changed() { if (watchers > 0) { main.removeCallbacks(again); main.postDelayed(again, 150) } }
+
+    /** Built cards by key, with what they were built from: an unchanged notification is not read again. */
+    private val built = HashMap<String, Pair<Long, Notif>>()
 
     /** Notification access granted; rebinds the listener if it was dropped (after an update). */
     fun access(c: Context): Boolean {
@@ -128,6 +133,14 @@ object Notifs {
             .sortedByDescending { it.postTime }
             .take(60)
             .map { sbn ->
+                val stamp = sbn.postTime * 31 + sbn.notification.`when` + sbn.notification.flags +
+                    (sbn.notification.extras.getInt(Notification.EXTRA_PROGRESS, 0) shl 8)
+                built[sbn.key]?.takeIf { it.first == stamp }?.second ?: card(s, sbn, ranking, r).also { built[sbn.key] = stamp to it }
+            }
+            .also { l -> val keep = l.mapTo(HashSet()) { it.key }; built.keys.retainAll(keep) }
+    }
+
+    private fun card(s: NotificationListenerService, sbn: StatusBarNotification, ranking: NotificationListenerService.RankingMap?, r: NotificationListenerService.Ranking): Notif {
                 val n = sbn.notification
                 val e = n.extras
                 val silent = ranking?.getRanking(sbn.key, r) == true && r.importance <= NotificationManager.IMPORTANCE_LOW
@@ -139,7 +152,7 @@ object Notifs {
                 }?.takeLast(4) ?: emptyList()
                 val pmax = e.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
                 val indet = e.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
-                Notif(
+                return Notif(
                     key = sbn.key,
                     pkg = sbn.packageName,
                     app = appName(s, sbn.packageName),
@@ -158,7 +171,6 @@ object Notifs {
                     msgs = msgs,
                     actions = (n.actions ?: emptyArray()).map { NAction(it.title?.toString() ?: "", it.remoteInputs?.any { ri -> ri.allowFreeFormInput } == true) },
                 )
-            }
     }
 
     private fun draw(c: Context, icon: Icon, size: Int): Bitmap? {
