@@ -10,6 +10,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
@@ -346,24 +352,71 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
         return
     }
 
-    // editing: − hides a tile, + brings it back, ‹ moves it earlier
+    // editing: − hides a tile, + brings it back, dragging rearranges
     fun save(v: List<String>) { order = v; Store.ccTiles = v }
     @Composable
     fun badge(g: String, c: Color, modifier: Modifier, f: () -> Unit) = Box(
         modifier.size(22.dp).background(c, CircleShape).noRippleClick(f), contentAlignment = Alignment.Center,
     ) { Text(g, style = T.mono(look, 13f, p.bg.c(), FontWeight.Bold)) }
 
-    for (row in shown.chunked(4)) Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-        for (k in row) Box(Modifier.weight(1f)) {
-            tile(k, Modifier.fillMaxWidth())
-            badge("−", p.urgent.c(), Modifier.align(Alignment.TopEnd)) { save(shown - k) }
-            val i = shown.indexOf(k)
-            if (i > 0) badge("‹", p.primary.c(), Modifier.align(Alignment.TopStart)) {
-                save(shown.toMutableList().apply { removeAt(i); add(i - 1, k) })
+    // drag a tile to its new place; the others shift out of the way as it goes.
+    // One gesture for the whole grid: a tile changing rows is a new node and would drop its own.
+    val live = remember { mutableStateOf(shown) }
+    var dragging by remember { mutableStateOf<String?>(null) }
+    var finger by remember { mutableStateOf(Offset.Zero) }
+    var grab by remember { mutableStateOf(Offset.Zero) }
+    var cell by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    LaunchedEffect(shown) { if (dragging == null) live.value = shown }
+    val rowGap = with(LocalDensity.current) { 6.dp.toPx() }
+    fun slot(i: Int) = Offset((i % 4) * cell.width.toFloat(), (i / 4) * (cell.height + rowGap))
+    fun indexAt(o: Offset): Int {
+        val col = (o.x / cell.width.coerceAtLeast(1)).toInt().coerceIn(0, 3)
+        val rw = (o.y / (cell.height + rowGap).coerceAtLeast(1f)).toInt().coerceAtLeast(0)
+        return (rw * 4 + col).coerceIn(0, live.value.lastIndex)
+    }
+    Column(Modifier.pointerInput(Unit) {
+        detectDragGestures(
+            onDragStart = { o ->
+                val i = indexAt(o)
+                dragging = live.value[i]; finger = o; grab = o - slot(i)
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            },
+            onDragEnd = { dragging = null; save(live.value) },
+            onDragCancel = { dragging = null; live.value = shown },
+        ) { ch, d ->
+            ch.consume()
+            val k = dragging ?: return@detectDragGestures
+            finger += d
+            val from = live.value.indexOf(k)
+            // the tile's centre decides where it lands, not the finger's corner of it
+            val to = indexAt(finger - grab + Offset(cell.width / 2f, cell.height / 2f))
+            if (to != from) {
+                live.value = live.value.toMutableList().apply { removeAt(from); add(to, k) }
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
         }
-        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+    }) {
+        for (row in live.value.chunked(4)) Row(Modifier.fillMaxWidth().zIndex(if (dragging in row) 1f else 0f).padding(bottom = 6.dp)) {
+            for (k in row) key(k) {
+                Box(
+                    Modifier.weight(1f)
+                        .onSizeChanged { cell = it }
+                        .zIndex(if (dragging == k) 1f else 0f)
+                        .graphicsLayer {
+                            if (dragging == k) {
+                                val o = finger - grab - slot(live.value.indexOf(k))
+                                translationX = o.x; translationY = o.y; scaleX = 1.08f; scaleY = 1.08f
+                            }
+                        },
+                ) {
+                    tile(k, Modifier.fillMaxWidth())
+                    if (dragging == null) badge("−", p.urgent.c(), Modifier.align(Alignment.TopEnd)) { save(shown - k) }
+                }
+            }
+            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+        }
     }
+    Text("drag to rearrange · − hides", Modifier.fillMaxWidth().padding(bottom = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.caption(look, p.muted.c(), 0.8f))
     val off = all - shown.toSet()
     if (off.isNotEmpty()) {
         Text("HIDDEN", Modifier.padding(top = 6.dp, bottom = 6.dp), style = T.eyebrow(look, p.muted.c(), 0.8f))
