@@ -35,8 +35,8 @@ object LockOverlay : LockHost {
     /** Clock, sensors and notifications run only while the lock is up and lit. */
     private var awake = false
 
-    /** Notification the user tapped on the lock, opened once unlocked. */
-    var pendingOpen: String? = null
+    /** What the user asked for on the lock that needs it unlocked first: open a notification, press a guarded action. */
+    var pendingOpen: (() -> Unit)? = null
 
     fun show(svc: Context) {
         app = svc.applicationContext
@@ -70,13 +70,14 @@ object LockOverlay : LockHost {
 
     fun hide(ctx: Context) {
         rest()
+        host.focus(ctx, false)
         host.hide(ctx)
     }
 
     fun openPending() {
         val k = pendingOpen ?: return
         pendingOpen = null
-        main.postDelayed({ Notifs.open(k) }, 150) // after the keyguard has gone
+        main.postDelayed(k, 150) // after the keyguard has gone
     }
 
     /** Swipe up finished on the overlay. */
@@ -93,10 +94,13 @@ object LockOverlay : LockHost {
         )
     }
 
-    override fun unlockOpen(key: String) {
-        pendingOpen = key
+    override fun unlockThen(run: () -> Unit) {
+        pendingOpen = run
         unlock()
     }
+
+    /** The reply field needs the keyboard; the lock is otherwise never focusable. */
+    override fun focus(on: Boolean) = host.focus(app, on)
 
     override fun sleep() { if (System.currentTimeMillis() - wokeAt > 1500) BarService.instance?.action("lock") }
     override fun close() {}

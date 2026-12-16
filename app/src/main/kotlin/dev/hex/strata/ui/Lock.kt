@@ -7,6 +7,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -61,8 +62,12 @@ import kotlinx.coroutines.launch
 interface LockHost {
     /** Swipe finished: hand over to the keyguard (or just leave, when there is none). */
     fun unlock()
+    /** Unlock, then [run] (open a notification, press an action that wants the phone unlocked). */
+    fun unlockThen(run: () -> Unit) { unlock(); run() }
     /** A notification tapped on the lock: unlock, then open it. */
-    fun unlockOpen(key: String) = unlock()
+    fun unlockOpen(key: String) = unlockThen { dev.hex.strata.Notifs.open(key) }
+    /** Let the keyboard in, for an inline reply. */
+    fun focus(on: Boolean) {}
     /** Double tap: screen off. */
     fun sleep()
     /** Editor: Done or Cancel. */
@@ -418,9 +423,15 @@ private fun Shelf(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) 
         else all.filter { !it.silent && it.vis != android.app.Notification.VISIBILITY_SECRET && it.key !in gone }
             .groupBy { it.pkg }.values.toList()
     }
+    // one app's stack opened up, and the reply being typed (notification key, action index)
+    var expanded by remember { mutableStateOf<String?>(null) }
+    var replying by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    fun endReply() { replying = null; host.focus(false) }
+    LaunchedEffect(LockSignal.reset) { expanded = null; if (replying != null) endReply() }
+    DisposableEffect(Unit) { onDispose { host.focus(false) } }
     val m = media
     if (groups.isEmpty() && m == null) return
-    Column(modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier.imePadding().fillMaxWidth().padding(horizontal = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (m != null) Box(Modifier.padding(bottom = 6.dp)) { MediaCard(p, m) }
         for (g in groups.take(3)) key(g.first().pkg) {
             val n = g.first()
@@ -462,10 +473,16 @@ private fun Shelf(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) 
                         )
                     })
                     .background(p.bg.c().copy(alpha = 0.62f), RoundedCornerShape(20.dp))
-                    .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); lift(); host.unlockOpen(n.key) }
+                    .noRippleClick {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        // with contents showing, a tap opens the stack up; hidden, there is nothing to read here
+                        if (open && expanded != n.pkg) { expanded = n.pkg; if (replying != null) endReply() }
+                        else { lift(); host.unlockOpen(n.key) }
+                    }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
             ) {
+              if (open && expanded == n.pkg) Expanded(p, g, host, replying, startReply = { k, i -> host.focus(true); replying = k to i }, endReply = ::endReply, collapse = { expanded = null; if (replying != null) endReply() }, lift = lift)
+              else Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(30.dp).background(p.primary.c().copy(alpha = 0.2f), CircleShape), contentAlignment = Alignment.Center) {
                     n.icon?.let {
                         androidx.compose.foundation.Image(
@@ -487,9 +504,67 @@ private fun Shelf(p: Pal, host: LockHost, modifier: Modifier, lift: () -> Unit) 
                     Modifier.padding(start = 8.dp).background(p.fg.c().copy(alpha = 0.1f), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
                     style = T.sans(12f, p.fg.c(), FontWeight.SemiBold),
                 )
+              }
             }
         }
         if (groups.size > 3) Text("+${groups.size - 3} more apps", style = T.sans(12.5f, p.muted.c(), FontWeight.SemiBold))
+    }
+}
+
+/**
+ * One app's stack opened on the lock: each notification with its full text and
+ * its buttons. A row's text opens it (after unlocking); a reply button types
+ * the answer right here; a button the app guards unlocks first.
+ */
+@Composable
+private fun Expanded(
+    p: Pal, g: List<dev.hex.strata.Notif>, host: LockHost, replying: Pair<String, Int>?,
+    startReply: (String, Int) -> Unit, endReply: () -> Unit, collapse: () -> Unit, lift: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val first = g.first()
+    Column {
+        Row(Modifier.fillMaxWidth().noRippleClick(collapse).padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            first.icon?.let {
+                androidx.compose.foundation.Image(it.asImageBitmap(), null, Modifier.size(14.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(p.primary.c()))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(first.app, Modifier.weight(1f), maxLines = 1, style = T.sans(12.5f, p.primary.c(), FontWeight.SemiBold))
+            Text("⌃", style = T.sans(14f, p.fg.c().copy(alpha = 0.6f)))
+        }
+        for ((idx, n) in g.take(4).withIndex()) key(n.key) {
+            if (idx > 0) Box(Modifier.padding(vertical = 8.dp).fillMaxWidth().height(1.dp).background(p.fg.c().copy(alpha = 0.08f)))
+            Column(Modifier.fillMaxWidth().noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); lift(); host.unlockOpen(n.key) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(n.title.ifEmpty { n.app }, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(14f, p.fg.c(), FontWeight.SemiBold))
+                    Text(" · ${ago(n.time)}", maxLines = 1, style = T.sans(12f, p.fg.c().copy(alpha = 0.55f)))
+                }
+                if (n.msgs.size > 1) for ((who, t) in n.msgs.takeLast(3)) Text(
+                    if (who.isNotEmpty()) "$who: $t" else t, maxLines = 2, overflow = TextOverflow.Ellipsis, style = T.sans(13f, p.fg.c().copy(alpha = 0.8f)),
+                )
+                else n.text?.let { Text(it, maxLines = 4, overflow = TextOverflow.Ellipsis, style = T.sans(13f, p.fg.c().copy(alpha = 0.8f))) }
+                n.progress?.let { (v, max, ind) ->
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { if (ind || max <= 0) 0f else v / max.toFloat() },
+                        Modifier.padding(top = 6.dp).fillMaxWidth(), color = p.primary.c(), trackColor = p.muted.c().copy(alpha = 0.25f),
+                    )
+                }
+            }
+            val r = replying?.takeIf { it.first == n.key }?.second
+            if (r != null && r < n.actions.size) Box(Modifier.padding(top = 8.dp)) {
+                ReplyField(p, n.actions[r].title, send = { t -> dev.hex.strata.Notifs.action(n.key, r, t); endReply() }, cancel = endReply)
+            } else if (n.actions.isNotEmpty()) Row(Modifier.padding(top = 8.dp).horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for ((i, a) in n.actions.withIndex()) Chip(p, a.title) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    when {
+                        a.auth -> { lift(); host.unlockThen { dev.hex.strata.Notifs.action(n.key, i, null) } }
+                        a.reply -> startReply(n.key, i)
+                        else -> dev.hex.strata.Notifs.action(n.key, i, null)
+                    }
+                }
+            }
+        }
+        if (g.size > 4) Text("+${g.size - 4} more · unlock to see all", Modifier.padding(top = 8.dp), style = T.sans(12f, p.muted.c(), FontWeight.SemiBold))
     }
 }
 

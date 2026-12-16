@@ -591,7 +591,7 @@ private fun More(p: Pal, label: String, on: () -> Unit) =
     Text(label, Modifier.fillMaxWidth().noRippleClick(on).padding(start = 60.dp, end = 16.dp, bottom = 12.dp), style = sans(12.5f, p.primary.c(), FontWeight.SemiBold))
 
 @Composable
-private fun Chip(p: Pal, label: String, strong: Boolean = false, on: () -> Unit) = Text(
+internal fun Chip(p: Pal, label: String, strong: Boolean = false, on: () -> Unit) = Text(
     label,
     Modifier.padding(end = 8.dp).background(if (strong) p.primary.c() else p.muted.c().copy(alpha = 0.16f), CircleShape).noRippleClick(on).padding(horizontal = 14.dp, vertical = 8.dp),
     style = sans(13f, if (strong) p.bg.c() else p.fg.c(), FontWeight.SemiBold),
@@ -672,7 +672,7 @@ private fun Item(
 }
 
 @Composable
-private fun ReplyField(p: Pal, hint: String, send: (String) -> Unit, cancel: () -> Unit) {
+internal fun ReplyField(p: Pal, hint: String, send: (String) -> Unit, cancel: () -> Unit) {
     var t by remember { mutableStateOf("") }
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }

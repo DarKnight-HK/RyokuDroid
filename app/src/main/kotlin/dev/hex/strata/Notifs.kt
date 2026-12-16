@@ -21,7 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.Executors
 
-data class NAction(val title: String, val reply: Boolean)
+/** [auth]: the app asks that the phone be unlocked before it runs. */
+data class NAction(val title: String, val reply: Boolean, val auth: Boolean = false)
 
 data class Notif(
     val key: String,
@@ -179,7 +180,7 @@ object Notifs {
                     picture = e.getParcelable(Notification.EXTRA_PICTURE, Bitmap::class.java)?.let { scaled(it, 480) },
                     progress = if (pmax > 0 || indet) Triple(e.getInt(Notification.EXTRA_PROGRESS, 0), pmax, indet) else null,
                     msgs = msgs,
-                    actions = (n.actions ?: emptyArray()).map { NAction(it.title?.toString() ?: "", it.remoteInputs?.any { ri -> ri.allowFreeFormInput } == true) },
+                    actions = (n.actions ?: emptyArray()).map { NAction(it.title?.toString() ?: "", it.remoteInputs?.any { ri -> ri.allowFreeFormInput } == true, android.os.Build.VERSION.SDK_INT >= 31 && it.isAuthenticationRequired) },
                     vis = if (ov != NotificationListenerService.Ranking.VISIBILITY_NO_OVERRIDE) ov else n.visibility,
                     pub = pe?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.takeIf { it.isNotBlank() }?.let { it to pe.getCharSequence(Notification.EXTRA_TEXT)?.toString() },
                 )
