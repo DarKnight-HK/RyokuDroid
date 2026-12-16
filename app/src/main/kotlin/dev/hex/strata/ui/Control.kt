@@ -112,6 +112,9 @@ object Sw {
             "notifAccess" -> Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
             "access" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
             "write" -> Settings.ACTION_MANAGE_WRITE_SETTINGS
+            "dndSettings" -> Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS
+            "battery" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "display" -> Settings.ACTION_DISPLAY_SETTINGS
             else -> Settings.ACTION_SETTINGS
         }
         val i = Intent(action)
@@ -274,6 +277,12 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
         "song" to { open("music") },
         "settings" to { open("settings") },
     )
+    /** Long press goes one level deeper, like stock tiles: the setting behind the switch. */
+    val long: Map<String, String> = mapOf(
+        "wifi" to "wifi", "data" to "internet", "bt" to "bluetooth", "hotspot" to "hotspot", "location" to "location",
+        "cast" to "cast", "sound" to "volume", "airplane" to "internet", "dnd" to "dndSettings", "saver" to "battery",
+        "dark" to "display", "night" to "display", "rotate" to "display",
+    )
     val all = tileGlyphs.keys.toList()
     val shown = order?.filter { it in tileGlyphs } ?: all
 
@@ -288,7 +297,11 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
                 .border(1.dp, if (lit) p.primary.c() else p.muted.c().copy(alpha = 0.25f), RoundedCornerShape(T.radius(look)))
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    onLongClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); editing = true },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val l = long[k]
+                        if (editing) Unit else if (l != null) open(l) else editing = true
+                    },
                 ) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); tap[k]?.invoke() },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -328,6 +341,8 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
                 repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
+        Text("EDIT TILES", Modifier.fillMaxWidth().noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); editing = true }
+            .padding(vertical = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.muted.c(), 0.6f))
         return
     }
 
