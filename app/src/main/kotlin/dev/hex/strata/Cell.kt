@@ -67,10 +67,11 @@ object Cell {
     }
 
     /** VoLTE / VoWiFi off one SIM's IMS link (reflection; the stock bar on XOS shows no icon to read).
-     *  isVolteAvailable needs a privileged permission; IMS registered without wifi calling means LTE. */
+     *  isVolteAvailable needs a privileged permission, and isImsRegistered is blocked for apps
+     *  targeting P or later (always denied, a logged error per call): VoLTE comes from the stock bar's icons. */
     private fun imsOf(t: TelephonyManager): String {
         fun ask(name: String): Boolean = try { t.javaClass.getMethod(name).invoke(t) as Boolean } catch (_: Exception) { false }
-        return when { ask("isWifiCallingAvailable") -> "VoWiFi"; ask("isImsRegistered") -> "VoLTE"; else -> "" }
+        return if (ask("isWifiCallingAvailable")) "VoWiFi" else ""
     }
 
     /** VoLTE / VoWiFi over all SIMs, for the bars that show one tag. */
