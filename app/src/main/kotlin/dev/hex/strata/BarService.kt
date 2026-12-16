@@ -119,19 +119,30 @@ class BarService : AccessibilityService() {
 
     /** Signal, network type, wifi and the VoLTE/VoWiFi flags, then one redraw. */
     fun refreshNet() {
-        val b = bar ?: return
-        b.sims = runCatching { Cell.sims(this) }.getOrDefault(emptyList())
-        val cm = getSystemService(android.net.ConnectivityManager::class.java)
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        b.wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
-        b.air = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1
-        scanIms()
-        b.invalidate()
+        if (bar == null) return
+        // SIM reads and the window walk are binder calls: never on the main thread, where a wake
+        // or a panel may be animating. Only the results are handed back to draw
+        barH.post {
+            val sims = runCatching { Cell.sims(this) }.getOrDefault(emptyList())
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+            val air = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1
+            val ims = scanIms()
+            main.post {
+                val b = bar ?: return@post
+                b.sims = sims; b.wifi = wifi; b.air = air
+                Cell.ims = ims; b.ims = ims
+                b.invalidate()
+            }
+        }
     }
 
-    /** Read VoLTE / VoWiFi off the stock status bar's icon labels (no public API for them). */
-    private fun scanIms() {
+    private val barH by lazy { Handler(android.os.HandlerThread("strata-bar").apply { start() }.looper) }
+
+    private fun scanIms(): Set<String> {
         val found = mutableSetOf<String>()
+        val rect = android.graphics.Rect() // its own: the shared one belongs to the main thread
         runCatching {
             for (w in windows) {
                 if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
@@ -146,8 +157,7 @@ class BarService : AccessibilityService() {
             }
         }
         if (found.isEmpty()) found += Cell.imsOf(this)
-        Cell.ims = found
-        bar?.ims = found
+        return found
     }
 
     private fun walk(n: AccessibilityNodeInfo, f: (String) -> Unit) {
