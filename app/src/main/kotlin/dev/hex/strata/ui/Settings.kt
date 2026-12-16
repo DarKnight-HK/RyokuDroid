@@ -98,7 +98,10 @@ private val pages = listOf(
 fun SettingsScreen(host: SettingsHost, start: String? = null) {
     val stack = remember { mutableStateListOf<String?>(start) }
     val page = stack.last()
-    BackHandler { if (stack.size > 1) stack.removeAt(stack.lastIndex) else host.close() }
+    // each page keeps its own place: a new page opens at the top, back returns to where the list was
+    val scrolls = remember { mutableMapOf<String?, androidx.compose.foundation.ScrollState>() }
+    val scroll = scrolls.getOrPut(page) { androidx.compose.foundation.ScrollState(0) }
+    BackHandler { if (stack.size > 1) scrolls.remove(stack.removeAt(stack.lastIndex)) else host.close() }
     val c by Store.cfg.collectAsState()
     val p = c.pal
     val status by Wall.status.collectAsState()
@@ -112,13 +115,13 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
     val s = Ui(p)
 
     Column(
-        Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().verticalScroll(rememberScrollState())
+        Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().verticalScroll(scroll)
             .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 30.dp),
     ) {
         Row(Modifier.height(48.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 Icons.AutoMirrored.Rounded.ArrowBack, "back",
-                Modifier.size(48.dp).clip(CircleShape).noRippleClick { if (stack.size > 1) stack.removeAt(stack.lastIndex) else host.close() }.padding(12.dp),
+                Modifier.size(48.dp).clip(CircleShape).noRippleClick { if (stack.size > 1) scrolls.remove(stack.removeAt(stack.lastIndex)) else host.close() }.padding(12.dp),
                 tint = p.fg.c(),
             )
             Spacer(Modifier.weight(1f))
@@ -251,16 +254,17 @@ private fun IconsPage(c: Cfg, s: Ui, put: (Cfg) -> Unit) {
     s.Section("style") {
         s.Segments(IconStyle.entries, c.iconStyle) { put(c.copy(iconStyle = it, iconTint = if (it == IconStyle.tinted) 1.0 else c.iconTint)) }
         s.Label(when (c.iconStyle) {
-            IconStyle.original -> "Each app's own colours."
+            IconStyle.original -> "Each app's own colours. Pick a colour below to theme them."
             IconStyle.themed -> "One colour from your wallpaper, like Android's themed icons. Apps without a themed glyph get tinted."
             IconStyle.tinted -> "The whole icon washed in your wallpaper's colour."
-            IconStyle.grey -> "Black and white."
+            IconStyle.grey -> "Black and white. Pick a colour below to theme them."
         })
         // the wallpaper's colours first, then fixed ones; picking one while icons are in their own colours makes them themed
         FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for ((k, name) in listOf("accent" to "Wallpaper", "second" to "Second", "soft" to "Soft", "#FFFFFF" to "White", "#FF8A80" to "Coral",
                 "#FFD27F" to "Amber", "#8DE0B5" to "Mint", "#82B1FF" to "Sky", "#C9A7FF" to "Lilac")) {
-                val on = c.iconColor == k
+                // no colour is in use in original or grey: none shows as picked
+                val on = c.iconColor == k && c.iconStyle != IconStyle.original && c.iconStyle != IconStyle.grey
                 Column(Modifier.noRippleClick {
                     put(c.copy(iconColor = k, iconStyle = if (c.iconStyle == IconStyle.original || c.iconStyle == IconStyle.grey) IconStyle.themed else c.iconStyle))
                 }, horizontalAlignment = Alignment.CenterHorizontally) {

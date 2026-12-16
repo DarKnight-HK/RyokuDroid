@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
@@ -127,8 +128,14 @@ fun SetupScreen(firstRun: Boolean, close: () -> Unit) {
 
     Column(
         Modifier.fillMaxSize().background(p.bg.c()).statusBarsPadding().verticalScroll(rememberScrollState())
-            .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 40.dp, bottom = 24.dp),
+            .navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = if (firstRun) 40.dp else 8.dp, bottom = 24.dp),
     ) {
+        // from Settings it is one more page: the same way back as the others
+        if (!firstRun) androidx.compose.material3.Icon(
+            androidx.compose.material.icons.Icons.AutoMirrored.Rounded.ArrowBack, "Back",
+            Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape).noRippleClick { close() }.padding(12.dp),
+            tint = p.fg.c(),
+        )
         Column(Modifier.padding(horizontal = 8.dp)) {
             Text(if (firstRun) "Welcome to Strata" else "Permissions", style = T.sans(34f, p.fg.c()))
             Spacer(Modifier.height(10.dp))
