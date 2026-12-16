@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Edit
@@ -119,6 +120,21 @@ fun Swatches(value: String, p: Pal, onPick: (String) -> Unit) {
     }
 }
 
+/** A scrolling row of colours for one tone of a clock face; the first follows the clock colour. */
+@Composable
+fun ToneSwatches(value: String, p: Pal, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (k in toneChoices) {
+            val col = toneColor(k, p)
+            Box(
+                Modifier.size(38.dp).border(2.dp, if (k == value) p.fg.c() else Color.Transparent, CircleShape).padding(3.dp).clip(CircleShape)
+                    .background(col ?: p.fg.c().copy(alpha = 0.08f)).noRippleClick { onPick(k) },
+                contentAlignment = Alignment.Center,
+            ) { if (col == null) Text("A", style = T.sans(13f, p.muted.c(), FontWeight.SemiBold)) }
+        }
+    }
+}
+
 @Composable
 fun SheetRow(p: Pal, icon: ImageVector, label: String, danger: Boolean = false, onTap: () -> Unit) {
     val c = if (danger) Color(0xFFFF6B6B) else p.primary.c()
@@ -218,6 +234,12 @@ fun ClockSheet(lock: Boolean, scope: CoroutineScope) {
         }
         SheetLabel("Colour", p)
         Swatches(c.clockTint.name, p) { v -> set(c.copy(clockTint = ClockTint.valueOf(v))) }
+        // this face's own colours, over the clock colour: duo's hours and minutes apart, and so on
+        val o = c.styles(!lock)["clock"]
+        for ((i, name) in style.tones.withIndex()) {
+            SheetLabel("${style.name} · $name", p)
+            ToneSwatches(o?.get(toneKey(style, i)) as? String ?: "", p) { set(Store.cfg.value.withStyle("clock", toneKey(style, i), it, !lock)) }
+        }
         SheetLabel("Size", p)
         LiveSlider(c.clockScale.toFloat(), 0.6f..1.4f, p, { Store.preview(Store.cfg.value.copy(clockScale = it.toDouble())) }) { set(Store.cfg.value.copy(clockScale = it.toDouble())) }
         if (c.wStretch("clock", !lock) != Frac(1.0, 1.0)) SheetRow(p, Icons.Outlined.AspectRatio, "Reset width and height") {

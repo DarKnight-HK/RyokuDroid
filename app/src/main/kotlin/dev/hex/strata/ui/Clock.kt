@@ -145,7 +145,7 @@ private fun ShrinkToWidth(content: @Composable () -> Unit) {
 private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: Float, opts: Map<String, Any>?) {
     // 12h hours carry no leading zero; stacked keeps two digits so its block stays square
     val h = if (cfg.hour24) n.hour else (n.hour % 12).let { if (it == 0) 12 else it }
-    val hh = if (cfg.hour24 || style == ClockStyle.stacked || style == ClockStyle.side || style == ClockStyle.frost || style == ClockStyle.duo) h.toString().padStart(2, '0') else "$h"
+    val hh = if (cfg.hour24 || style == ClockStyle.stacked || style == ClockStyle.side || style == ClockStyle.frost || style == ClockStyle.duo || style == ClockStyle.glass) h.toString().padStart(2, '0') else "$h"
     val mm = n.minute.toString().padStart(2, '0')
     val glow = if (cfg.clockGlow) Shadow(p.primary.c().copy(alpha = 0.35f), blurRadius = 28f) else null
     val (main, accent) = when (cfg.clockTint) {
@@ -153,7 +153,7 @@ private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: F
         ClockTint.light -> p.fg to p.fg
         ClockTint.accent -> p.primary to p.primary
         ClockTint.gold -> p.gold to p.gold
-    }.let { it.first.c() to it.second.c() }
+    }.let { (tone(opts, style, 0, p) ?: it.first.c()) to (tone(opts, style, 1, p) ?: it.second.c()) }
     fun big(c: Color, sz: Float) =
         T.digits(sz * scale, c, FontWeight.Bold, -sz * scale / 22).copy(shadow = glow).ink(0.95f)
 
@@ -210,8 +210,8 @@ private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: F
         ClockStyle.frost -> TallDigits(hh + mm, 130f * scale, frost(main, 0.85f, 0.45f), stretch = 1.8f)
         ClockStyle.duo -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
             // hours in the darkest ink the palette has, minutes in its lightest: two tones that hold on any colour
-            val dark = lerp(p.bg.c(), Color.Black, 0.55f)
-            val light = if (main.luminance() < 0.5f) Color.White else main
+            val dark = tone(opts, style, 0, p) ?: lerp(p.bg.c(), Color.Black, 0.55f)
+            val light = tone(opts, style, 1, p) ?: if (main.luminance() < 0.5f) Color.White else main
             TallDigits(hh, 150f * scale, Brush.verticalGradient(listOf(dark, dark)))
             Spacer(Modifier.height((10 * scale).dp))
             TallDigits(mm, 150f * scale, Brush.verticalGradient(listOf(light, light)))
@@ -240,7 +240,7 @@ private fun Face(style: ClockStyle, p: Pal, n: LocalDateTime, cfg: Cfg, scale: F
         }
         ClockStyle.orbit -> Orbit(n, main, accent, p.muted.c(), Modifier.size((210 * scale).dp))
         ClockStyle.minimal -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("$hh:$mm", style = T.digits(56f * scale, p.fg.c(), FontWeight.Normal, 6f * scale).ink())
+            Text("$hh:$mm", style = T.digits(56f * scale, tone(opts, style, 0, p) ?: p.fg.c(), FontWeight.Normal, 6f * scale).ink())
             Spacer(Modifier.height((12 * scale).dp))
             Eyebrow(Sys.formatDate(n, if (cfg.dateFmt == DateFmt.none) DateFmt.short else cfg.dateFmt), s = scale)
         }
@@ -433,6 +433,33 @@ private fun glyphArt(t: androidx.compose.ui.text.TextLayoutResult, d: androidx.c
     }
     return GlyphArt(mask, over, null, pad)
 }
+
+/** How many colours a face has to pick: duo's hours and minutes, a dial's hands and seconds, and so on. */
+val ClockStyle.tones: List<String> get() = when (this) {
+    ClockStyle.duo, ClockStyle.side -> listOf("Hours", "Minutes")
+    ClockStyle.stacked -> listOf("Hours", "Minutes")
+    ClockStyle.inline -> listOf("Digits", "Colon")
+    ClockStyle.analog -> listOf("Hands", "Seconds")
+    ClockStyle.orbit -> listOf("Time", "Orbits")
+    else -> listOf("Digits")
+}
+
+/** The colours a tone can take: "" follows the clock's colour, the rest are palette names or #rrggbb. */
+val toneChoices = listOf("", "fg", "bg", "accent", "gold", "#FFFFFF", "#111111", "#FF5A5F", "#FF9F43", "#FFD43B", "#51CF66", "#4DABF7", "#9775FA", "#F783AC")
+
+fun toneColor(v: String, p: Pal): Color? = when {
+    v == "fg" -> p.fg.c()
+    v == "bg" -> lerp(p.bg.c(), Color.Black, 0.55f)
+    v == "accent" -> p.primary.c()
+    v == "gold" -> p.gold.c()
+    v.startsWith("#") -> runCatching { Color(android.graphics.Color.parseColor(v)) }.getOrNull()
+    else -> null
+}
+
+fun toneKey(style: ClockStyle, i: Int) = "tone.${style.name}.$i"
+
+/** A face's own colour for tone [i], if one was picked for it. */
+private fun tone(opts: Map<String, Any>?, style: ClockStyle, i: Int, p: Pal): Color? = (opts?.get(toneKey(style, i)) as? String)?.let { toneColor(it, p) }
 
 /** The glass clock's own look, kept in the clock's style map. */
 data class GlassLook(val glass: Boolean = true, val weight: Float = 300f, val clear: Float = 0.55f) {

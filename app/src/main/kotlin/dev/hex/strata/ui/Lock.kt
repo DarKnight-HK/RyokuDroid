@@ -1,4 +1,7 @@
 package dev.hex.strata.ui
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.PhotoCamera
 
 import android.hardware.camera2.CameraManager
 import android.provider.Settings
@@ -862,9 +865,9 @@ private fun Corners(cfg: Cfg, screen: Screen, modifier: Modifier, lift: () -> Un
     val q = cfg.pal.inkFor(cfg.wallLumAt(0.9, 0.06, w = 1.0, screen = screen))
     val (torchId, torch, setTorch) = rememberTorch()
     Row(modifier.fillMaxWidth().padding(horizontal = 30.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (torchId != null) CornerButton(q, "󰛨", torch) { setTorch(!torch) } else Spacer(Modifier.size(52.dp))
+        if (torchId != null) CornerButton(q, if (torch) androidx.compose.material.icons.Icons.Rounded.FlashlightOn else androidx.compose.material.icons.Icons.Rounded.FlashlightOff, torch) { setTorch(!torch) } else Spacer(Modifier.size(52.dp))
         Spacer(Modifier.weight(1f))
-        CornerButton(q, "󰄀", false) {
+        CornerButton(q, androidx.compose.material.icons.Icons.Rounded.PhotoCamera, false) {
             val secure = android.content.Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             val ok = runCatching { ctx.startActivity(secure) }.isSuccess
             if (!ok) { lift(); runCatching { ctx.startActivity(android.content.Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
@@ -873,7 +876,7 @@ private fun Corners(cfg: Cfg, screen: Screen, modifier: Modifier, lift: () -> Un
 }
 
 @Composable
-private fun CornerButton(p: Pal, glyph: String, on: Boolean, fire: () -> Unit) {
+private fun CornerButton(p: Pal, glyph: androidx.compose.ui.graphics.vector.ImageVector, on: Boolean, fire: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val grow = remember { Animatable(1f) }
     val scope = rememberCoroutineScope()
@@ -900,7 +903,7 @@ private fun CornerButton(p: Pal, glyph: String, on: Boolean, fire: () -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(glyph, style = T.sans(22f, if (on) p.bg.c() else p.fg.c()).copy(fontFamily = Fonts.mono))
+        androidx.compose.material3.Icon(glyph, null, Modifier.size(24.dp), tint = if (on) p.bg.c() else p.fg.c())
     }
 }
 
