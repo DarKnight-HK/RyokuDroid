@@ -279,6 +279,7 @@ fun VaultFlow(setup: Boolean, close: () -> Unit, launch: (App) -> Unit) {
     var after by remember { mutableStateOf(if (setup) "manage" else "apps") }
     var kind by remember { mutableStateOf(v.kind) }
     var first by remember { mutableStateOf<String?>(null) }
+    var mismatch by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (step == "ask" && v.bio && Vault.bioAvailable && Vault.biometric(ctx, "Vault")) step = after
@@ -298,11 +299,11 @@ fun VaultFlow(setup: Boolean, close: () -> Unit, launch: (App) -> Unit) {
                 if (Vault.check(it)) { step = after; null } else if (Vault.lockedFor > 0) "" else "wrong ${v.kind.name}"
             }
             "kind" -> KindPick(p) { kind = it; first = null; step = "new" }
-            "new" -> SecretScreen("new ${kind.name}", kind, rule(kind), p) { e ->
-                bad(kind, e) ?: run { first = e; step = "confirm"; null }
+            "new" -> SecretScreen("new ${kind.name}", kind, if (mismatch) "didn't match · start over" else rule(kind), p) { e ->
+                bad(kind, e) ?: run { first = e; mismatch = false; step = "confirm"; null }
             }
             "confirm" -> SecretScreen("confirm ${kind.name}", kind, "once more", p) { e ->
-                if (e != first) { first = null; step = "new"; null }
+                if (e != first) { first = null; mismatch = true; step = "new"; null }
                 else { Vault.setSecret(kind, e); step = "manage"; null }
             }
             "apps" -> HiddenApps(p, launch, manage = { step = "manage" })

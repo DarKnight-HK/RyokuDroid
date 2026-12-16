@@ -86,7 +86,7 @@ object CcOverlay {
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = (a.value / 0.3f).coerceAtMost(1f) }.background(p.bg.c()).noRippleClick { close() })
             if (a.value > 0f) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - a.value) * size.height }) {
                 ControlCenter(
-                    onDrag = { dy -> scope.launch { a.snapTo((a.value + dy / h).coerceIn(0f, 1f)) } },
+                    onDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { a.snapTo((a.value + dy / h).coerceIn(0f, 1f)) } },
                     // a sixth of the way, or any upward flick, puts it away
                     onDragEnd = { v -> if (v < -250 || (v <= 300 && a.value < 0.85f)) close() else to(1f, v) },
                     onClose = { scope.launch { a.snapTo(0f); BarService.instance?.let { hide(it) } } },

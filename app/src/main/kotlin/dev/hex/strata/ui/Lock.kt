@@ -305,7 +305,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
                             val vt = VelocityTracker()
                             detectVerticalDragGestures(
                                 onDragStart = { vt.resetTracking() },
-                                onVerticalDrag = { ch, dy -> vt.addPosition(ch.uptimeMillis, ch.position); scope.launch { pull.snapTo((pull.value + dy / panelH).coerceIn(0f, 1f)) } },
+                                onVerticalDrag = { ch, dy -> vt.addPosition(ch.uptimeMillis, ch.position); scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { pull.snapTo((pull.value + dy / panelH).coerceIn(0f, 1f)) } },
                                 onDragEnd = {
                                     val v = vt.calculateVelocity().y
                                     spring(pull, if (v > 300 || (v >= -300 && pull.value > 0.4f)) 1f else 0f, v / panelH)
