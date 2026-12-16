@@ -313,6 +313,13 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                             es.rects.values.any { it.contains(down.position) }
                         val moved = currentEvent.changes.any { it.isConsumed || (it.position - down.position).getDistance() > viewConfiguration.touchSlop }
                         if (!onSomething && !moved && sheet.value == 0f) enterEdit()
+                        // held on a widget: straight to that widget's own menu, in edit mode with it picked
+                        val widget = es.rects.entries.filter { it.value.contains(down.position) }.minByOrNull { it.value.width * it.value.height }?.key
+                        if (widget != null && !moved && sheet.value == 0f && !es.editing) {
+                            enterEdit()
+                            es.sel = widget
+                            editCallbacks.tap(widget)
+                        }
                         return@awaitEachGesture
                     }
                     val u = up ?: return@awaitEachGesture

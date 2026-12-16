@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.hex.strata.Frac
 import dev.hex.strata.Pal
+import androidx.compose.ui.layout.findRootCoordinates
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -51,6 +52,8 @@ import kotlin.math.min
 class EditState {
     var editing by mutableStateOf(false)
     var sel by mutableStateOf<String?>(null)
+    /** The root's size, for keeping frames and their handles on screen. */
+    var screen = Size.Zero
 
     /** Each placed thing's box, in root px. */
     val rects = mutableStateMapOf<String, Rect>()
@@ -83,6 +86,7 @@ fun Modifier.editFrame(st: EditState, id: String, p: Pal, removable: Boolean = t
         // so the map (and whatever reads it) stays quiet while the phone just wobbles
         val r = it.boundsInRoot()
         val o = st.rects[id]
+        it.findRootCoordinates().size.let { z -> st.screen = Size(z.width.toFloat(), z.height.toFloat()) }
         if (o == null || kotlin.math.abs(o.left - r.left) > 1f || kotlin.math.abs(o.top - r.top) > 1f ||
             kotlin.math.abs(o.width - r.width) > 1f || kotlin.math.abs(o.height - r.height) > 1f) st.rects[id] = r
     }
@@ -92,8 +96,11 @@ fun Modifier.editFrame(st: EditState, id: String, p: Pal, removable: Boolean = t
             val on = st.sel == id
             val o = OUT * density
             val b = BADGE * density
-            val tl = Offset(-o, -o)
-            val sz = Size(size.width + 2 * o, size.height + 2 * o)
+            // the frame, kept on screen: a widget at the edge must not push its handles off it
+            val at = st.rects[id]?.topLeft ?: Offset.Zero
+            val fr = keepOnScreen(Rect(at.x - o, at.y - o, at.x + size.width + o, at.y + size.height + o), st.screen, b + 4 * density).translate(-at)
+            val tl = fr.topLeft
+            val sz = fr.size
             val pr = p.primary.c()
             if (on) drawRoundRect(pr.copy(alpha = 0.10f), tl, sz, CornerRadius(16 * density))
             drawRoundRect(pr.copy(alpha = if (on) 0.95f else 0.5f), tl, sz, CornerRadius(16 * density), style = Stroke((if (on) 2f else 1.2f) * density))
@@ -105,10 +112,10 @@ fun Modifier.editFrame(st: EditState, id: String, p: Pal, removable: Boolean = t
                 drawLine(x, tl + Offset(-d, -d), tl + Offset(d, d), 1.8f * density, StrokeCap.Round)
                 drawLine(x, tl + Offset(d, -d), tl + Offset(-d, d), 1.8f * density, StrokeCap.Round)
             }
-            val br = Offset(size.width + o, size.height + o)
+            val br = fr.bottomRight
             if (on) {
                 // edge pills: pull a side for width, the bottom for height
-                for ((c, w, h) in listOf(Triple(Offset(-o, size.height / 2), 8f, 30f), Triple(Offset(size.width + o, size.height / 2), 8f, 30f), Triple(Offset(size.width / 2, size.height + o), 30f, 8f))) {
+                for ((c, w, h) in listOf(Triple(fr.centerLeft, 8f, 30f), Triple(fr.centerRight, 8f, 30f), Triple(fr.bottomCenter, 30f, 8f))) {
                     val s = Size(w * density, h * density)
                     drawRoundRect(pr, c - Offset(s.width / 2, s.height / 2), s, CornerRadius(4 * density))
                     drawRoundRect(p.bg.c(), c - Offset(s.width / 2, s.height / 2), s, CornerRadius(4 * density), style = Stroke(1.5f * density))
@@ -124,6 +131,12 @@ fun Modifier.editFrame(st: EditState, id: String, p: Pal, removable: Boolean = t
             drawLine(a, br + Offset(-d, -d), br + Offset(-d, 0f), 1.8f * density, StrokeCap.Round)
             drawLine(a, br + Offset(-d, -d), br + Offset(0f, -d), 1.8f * density, StrokeCap.Round)
         }
+
+/** [f] pulled inside the screen by [m] on every side (or left alone while the screen size is unknown). */
+internal fun keepOnScreen(f: Rect, screen: Size, m: Float): Rect {
+    if (screen.width <= 0f) return f
+    return Rect(max(f.left, m), max(f.top, m), minOf(f.right, screen.width - m), minOf(f.bottom, screen.height - m))
+}
 
 /** What the canvas gestures report back. */
 class EditCallbacks(
@@ -158,7 +171,7 @@ fun Modifier.editGestures(st: EditState, cb: EditCallbacks, haptic: HapticFeedba
         // the selected one first, then the smallest
         for (id in listOfNotNull(st.sel?.takeIf { it in ids }) + ids.filter { it != st.sel }) {
             val r = st.rects[id] ?: continue
-            val f = r.inflate(o)
+            val f = keepOnScreen(r.inflate(o), Size(size.width.toFloat(), size.height.toFloat()), b + 4 * density)
             if ((pos - f.bottomRight).getDistance() < b + 12 * density) return id to Part.Knob
             if (id == st.sel) {
                 if ((pos - f.centerLeft).getDistance() < 22 * density) return id to Part.Left

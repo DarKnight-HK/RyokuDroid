@@ -243,6 +243,15 @@ class BarService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        // the front app scrolling or redrawing: its top colour may have changed (one-activity apps
+        // switch screens this way). Cheap path, no window queries: at most one sample per 600 ms
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED || e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (e.packageName == fg && fg != packageName && !fullscreen && !CcOverlay.showing) {
+                val now = System.currentTimeMillis()
+                if (now - lastContentSample > 600) { lastContentSample = now; main.removeCallbacks(sample); main.postDelayed(sample, 120) }
+            }
+            return
+        }
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) lockedAt = System.currentTimeMillis()
         // Just woken or unlocked: the keyguard's window fades out over ~1 s and
         // looks exactly like a pulled shade. No finger pulled anything then.
@@ -291,10 +300,16 @@ class BarService : AccessibilityService() {
         }
     }.getOrDefault(false)
 
-    /** Hidden over Strata itself (it has its own bar) and over fullscreen apps. */
+    /**
+     * The strip over the status bar takes the pull-down itself, so the stock shade never gets it
+     * and only one panel ever opens. Over Strata's own screens it stays as a clear catcher (they
+     * draw their own bar); over fullscreen apps it steps aside, the app owns the top edge there.
+     */
     fun update() {
         val b = bar ?: return
-        val show = CcOverlay.showing || (!fullscreen && fg != packageName && fg.isNotEmpty())
+        val ours = fg == packageName
+        b.ghost = ours && !CcOverlay.showing
+        val show = CcOverlay.showing || (fg.isNotEmpty() && (ours || !fullscreen))
         if (b.visibility == (if (show) View.VISIBLE else View.INVISIBLE)) return
         b.visibility = if (show) View.VISIBLE else View.INVISIBLE
         // hidden must also mean untouchable: an invisible window still takes the touch
@@ -316,6 +331,7 @@ class BarService : AccessibilityService() {
     }
 
     private val sampleLate = Runnable { sample.run() }
+    private var lastContentSample = 0L
 
     private val sample = Runnable {
         val b = bar ?: return@Runnable
@@ -352,8 +368,7 @@ class BarService : AccessibilityService() {
         // never over the keyguard, never in the moment it goes away
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         if (System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) return
-        // home draws its own panel: a second one on top would make two
-        HomeActivity.front?.let { it.pullCc(); return }
+        // one panel everywhere, home included: the same overlay, following the finger
         if (CcOverlay.open(this, follow)) ccOver = fg
     }
     private var ccOver = ""
@@ -558,7 +573,12 @@ class BarService : AccessibilityService() {
             return x - x0
         }
 
+        /** Over Strata's own screens: catches the pull, draws nothing. */
+        var ghost = false
+            set(v) { if (field != v) { field = v; invalidate() } }
+
         override fun onDraw(cv: Canvas) {
+            if (ghost) return
             cv.drawColor(bg)
             val cy = h * 0.5f
             val now = Date()

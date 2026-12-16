@@ -33,6 +33,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -265,11 +266,14 @@ private fun Page(list: List<App>, frequent: List<App>, cfg: Cfg, p: Pal, state: 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Cell(a: App, launch: (App, Rect?) -> Unit, menu: (App) -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    var bounds by remember { mutableStateOf<Rect?>(null) }
+    // where it sits is only wanted on the tap: keep the layout handle, not a state written every scroll frame
+    val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
     Box(
         modifier
-            .onGloballyPositioned { bounds = it.boundsInWindow() }
-            .combinedClickable(remember { MutableInteractionSource() }, null, onLongClick = { menu(a) }) { launch(a, bounds) },
+            .onPlaced { at[0] = it }
+            .combinedClickable(remember { MutableInteractionSource() }, null, onLongClick = { menu(a) }) {
+                launch(a, at[0]?.takeIf { it.isAttached }?.boundsInWindow())
+            },
     ) { content() }
 }
 
