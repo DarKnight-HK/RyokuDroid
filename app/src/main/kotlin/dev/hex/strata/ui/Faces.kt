@@ -50,8 +50,9 @@ fun widgetPal(cfg: Cfg, id: String, home: Boolean): Pal {
 }
 
 /** Lays the child out at natural size and scales it, taking up the scaled space. */
-fun Modifier.scaled(sx: Float, sy: Float = sx) = if (sx == 1f && sy == 1f) this else layout { m, _ ->
-    val pl = m.measure(Constraints())
+fun Modifier.scaled(sx: Float, sy: Float = sx) = if (sx == 1f && sy == 1f) this else layout { m, c ->
+    // the room left after stretching, so content that can shrink to fit still does
+    val pl = m.measure(if (c.hasBoundedWidth) Constraints(maxWidth = (c.maxWidth / sx).roundToInt().coerceAtLeast(1)) else Constraints())
     layout((pl.width * sx).roundToInt(), (pl.height * sy).roundToInt()) {
         pl.placeWithLayer(0, 0) { scaleX = sx; scaleY = sy; transformOrigin = TransformOrigin(0f, 0f) }
     }

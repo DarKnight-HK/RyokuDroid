@@ -16,6 +16,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -264,6 +268,54 @@ private fun words(n: LocalDateTime): Pair<String, String> {
 
 // ---------------------------------------------------------------- glass
 
+/** One glass digit, rendered: [shadow] under, wallpaper through [mask], [face] (frost and rim) over. */
+private class GlyphArt(val mask: android.graphics.Bitmap, val face: ImageBitmap, val shadow: ImageBitmap?, val pad: Float) {
+    val lens = HashMap<ImageBitmap, android.graphics.BitmapShader>(2)
+}
+
+private fun glyphArt(t: androidx.compose.ui.text.TextLayoutResult, d: androidx.compose.ui.unit.Density, main: Color, shade: Color, glow: Boolean, look: GlassLook, size: Float, rim: Float): GlyphArt {
+    val w = t.size.width.coerceAtLeast(1); val h = t.size.height.coerceAtLeast(1)
+    val sz = androidx.compose.ui.geometry.Size(w.toFloat(), h.toFloat())
+    fun paint(b: ImageBitmap, s: androidx.compose.ui.geometry.Size, block: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit) =
+        androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(d, androidx.compose.ui.unit.LayoutDirection.Ltr, androidx.compose.ui.graphics.Canvas(b), s, block)
+    val frost = 1 - look.clear
+    fun grad(a: Color, b: Color) = Brush.verticalGradient(listOf(a, b), 0f, h.toFloat())
+
+    val mask = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ALPHA_8)
+    paint(mask.asImageBitmap(), sz) { drawText(t, color = Color.White) }
+
+    val face = ImageBitmap(w, h)
+    paint(face, sz) {
+        if (look.glass) {
+            // frost: a milky haze, thicker at the top where light enters
+            drawText(t, brush = grad(
+                lerp(Color.White, main, 0.25f).copy(alpha = 0.12f + 0.55f * frost),
+                lerp(Color.White, main, 0.45f).copy(alpha = 0.06f + 0.35f * frost),
+            ), drawStyle = Fill)
+        } else drawText(t, brush = grad(lerp(main, Color.White, 0.72f), lerp(main, Color.White, 0.5f)), drawStyle = Fill)
+        // the rim: lit from above, a glint low down
+        drawText(t, brush = Brush.verticalGradient(
+            0f to Color.White.copy(alpha = if (look.glass) 0.95f else 0.6f),
+            0.55f to Color.White.copy(alpha = if (look.glass) 0.28f else 0.1f),
+            1f to Color.White.copy(alpha = if (look.glass) 0.7f else 0.35f),
+            startY = 0f, endY = h.toFloat(),
+        ), drawStyle = Stroke(rim))
+    }
+
+    var shadow: ImageBitmap? = null
+    val blur = size * 0.07f * d.density
+    val pad = blur * 2
+    if (glow) {
+        val sw = (w + 2 * pad).toInt(); val sh = (h + 2 * pad).toInt()
+        shadow = ImageBitmap(sw, sh)
+        paint(shadow, androidx.compose.ui.geometry.Size(sw.toFloat(), sh.toFloat())) {
+            translate(pad, pad) { drawText(t, color = Color.Transparent, shadow = Shadow(shade.copy(alpha = 0.28f), Offset(0f, size * 0.015f * d.density), blur)) }
+        }
+    }
+    // without the wallpaper yet, the glass still reads: a faint body in the mask's place
+    return GlyphArt(mask, face, shadow, pad)
+}
+
 /** The glass clock's own look, kept in the clock's style map. */
 data class GlassLook(val glass: Boolean = true, val weight: Float = 300f, val clear: Float = 0.55f) {
     companion object {
@@ -319,13 +371,24 @@ private fun GlassTime(n: LocalDateTime, hh: String, mm: String, size: Float, mai
     val dot = size * (0.045f + look.weight / 700f * 0.05f)
     val frost = 1 - look.clear
     val rim = max(1f, size * 0.0075f) * d.density
+    // tabular cells: the clock keeps one width all day, so it never shuffles sideways
+    // on a minute change, and the depth check (is it behind her?) doesn't flip with it
+    val cell = remember(style) { ('0'..'9').maxOf { measurer.measure(it.toString(), style).size.width } }
 
     Row(
         Modifier.layout { m, c ->
             // taller than the font draws them: the classic lock screen proportions
-            val pl = m.measure(c)
-            val h = (pl.height * 1.3f).toInt()
-            layout(pl.width, h) { pl.placeWithLayer(0, 0) { scaleY = 1.3f; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f) } }
+            // and never wider than the room it's given: a big scale shrinks to fit instead of running off screen
+            val pl = m.measure(c.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity))
+            val fit = if (c.hasBoundedWidth && pl.width > c.maxWidth) c.maxWidth / pl.width.toFloat() else 1f
+            val w = (pl.width * fit).toInt()
+            val h = (pl.height * 1.3f * fit).toInt()
+            layout(w, h) {
+                pl.placeWithLayer(0, 0) {
+                    scaleX = fit; scaleY = 1.3f * fit
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                }
+            }
         },
         horizontalArrangement = Arrangement.spacedBy((size * 0.025f).dp),
     ) {
@@ -334,6 +397,7 @@ private fun GlassTime(n: LocalDateTime, hh: String, mm: String, size: Float, mai
             key(chars.size - i) {
                 AnimatedContent(
                     ch,
+                    modifier = Modifier.clipToBounds(),
                     transitionSpec = {
                         if (!animate) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
                         else (slideInVertically(tween(760)) { it * 38 / 100 } + fadeIn(tween(500))) togetherWith
@@ -353,51 +417,43 @@ private fun GlassTime(n: LocalDateTime, hh: String, mm: String, size: Float, mai
                     } else {
                         var origin by remember { mutableStateOf(Offset.Zero) }
                         val layoutRes = remember(c, style) { measurer.measure(c.toString(), style) }
+                        val dx = (cell - layoutRes.size.width) / 2f
+                        // the digit is drawn once, into bitmaps; a frame is three bitmap draws, not
+                        // sixteen giant blurred paths. The lens paints the wallpaper through the alpha mask.
+                        val art = remember(layoutRes, main, shade, glow, look) {
+                            glyphArt(layoutRes, d, main, shade, glow, look, size, rim)
+                        }
+                        val paint = remember { android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG) }
                         Canvas(
                             Modifier
-                                .size(with(d) { layoutRes.size.width.toDp() }, with(d) { layoutRes.size.height.toDp() })
-                                .onGloballyPositioned { origin = it.positionInWindow() },
+                                .size(with(d) { cell.toDp() }, with(d) { layoutRes.size.height.toDp() })
+                                .onGloballyPositioned { origin = it.positionInWindow() + Offset(dx, 0f) },
                         ) {
+                          translate(left = dx) {
                             val hgt = this.size.height
-                            fun grad(a: Color, b: Color) = Brush.verticalGradient(listOf(a, b), 0f, hgt)
-                            if (glow) drawText(layoutRes, color = Color.Transparent, drawStyle = Fill, shadow = Shadow(shade.copy(alpha = 0.28f), Offset(0f, size * 0.015f * density), size * 0.07f * density))
-                            if (look.glass) {
-                                // the wallpaper behind, lensed through the glyph, following the tilt
-                                val bmp = img
-                                if (bmp != null) {
-                                    val k0 = max(screenW / bmp.width, screenH / bmp.height)
-                                    val ox = (screenW - bmp.width * k0) * (cfg.wallX.toFloat() + 1) / 2
-                                    val oy = (screenH - bmp.height * k0) * (cfg.wallY.toFloat() + 1) / 2
-                                    val over = 1 + 2 * (22 * cfg.parallax.toFloat() + 0.025f * conf.screenWidthDp + 6) / conf.screenWidthDp
-                                    val k = over * cfg.wallZoom.toFloat()
-                                    val m = Matrix().apply {
-                                        // image → screen as the wallpaper is drawn, then into this glyph, magnified like a lens
-                                        postScale(k0, k0); postTranslate(ox, oy)
-                                        postScale(k, k, screenW / 2, screenH / 2)
-                                        postTranslate(tilt.x * 22 * cfg.parallax.toFloat() * density, tilt.y * 22 * 0.7f * cfg.parallax.toFloat() * density)
-                                        postTranslate(-origin.x, -origin.y)
-                                        postScale(1.08f, 1.08f, this@Canvas.size.width / 2, hgt / 2)
-                                    }
-                                    val sh = ImageShader(bmp, TileMode.Clamp, TileMode.Clamp).also { it.setLocalMatrix(m) }
-                                    drawText(layoutRes, brush = ShaderBrush(sh), drawStyle = Fill)
-                                } else drawText(layoutRes, brush = grad(main.copy(alpha = 0.35f), main.copy(alpha = 0.2f)), drawStyle = Fill)
-                                // frost: a milky haze, thicker at the top where light enters
-                                drawText(layoutRes, brush = grad(
-                                    lerp(Color.White, main, 0.25f).copy(alpha = 0.12f + 0.55f * frost),
-                                    lerp(Color.White, main, 0.45f).copy(alpha = 0.06f + 0.35f * frost),
-                                ), drawStyle = Fill)
-                            } else drawText(layoutRes, brush = grad(lerp(main, Color.White, 0.72f), lerp(main, Color.White, 0.5f)), drawStyle = Fill)
-                            // the rim: lit from above, a glint low down
-                            drawText(
-                                layoutRes,
-                                brush = Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = if (look.glass) 0.95f else 0.6f),
-                                    0.55f to Color.White.copy(alpha = if (look.glass) 0.28f else 0.1f),
-                                    1f to Color.White.copy(alpha = if (look.glass) 0.7f else 0.35f),
-                                    startY = 0f, endY = hgt,
-                                ),
-                                drawStyle = Stroke(rim),
-                            )
+                            art.shadow?.let { drawImage(it, Offset(-art.pad, -art.pad)) }
+                            val bmp = img
+                            if (look.glass && bmp != null) {
+                                val k0 = max(screenW / bmp.width, screenH / bmp.height)
+                                val ox = (screenW - bmp.width * k0) * (cfg.wallX.toFloat() + 1) / 2
+                                val oy = (screenH - bmp.height * k0) * (cfg.wallY.toFloat() + 1) / 2
+                                val over = 1 + 2 * (22 * cfg.parallax.toFloat() + 0.025f * conf.screenWidthDp + 6) / conf.screenWidthDp
+                                val k = over * cfg.wallZoom.toFloat()
+                                val m = android.graphics.Matrix().apply {
+                                    // image → screen as the wallpaper is drawn, then into this glyph, magnified like a lens
+                                    postScale(k0, k0); postTranslate(ox, oy)
+                                    postScale(k, k, screenW / 2, screenH / 2)
+                                    postTranslate(tilt.x * 22 * cfg.parallax.toFloat() * density, tilt.y * 22 * 0.7f * cfg.parallax.toFloat() * density)
+                                    postTranslate(-origin.x, -origin.y)
+                                    postScale(1.08f, 1.08f, layoutRes.size.width / 2f, hgt / 2)
+                                }
+                                val sh = art.lens.getOrPut(bmp) { android.graphics.BitmapShader(bmp.asAndroidBitmap(), android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP) }
+                                sh.setLocalMatrix(m)
+                                paint.shader = sh
+                                drawIntoCanvas { it.nativeCanvas.drawBitmap(art.mask, 0f, 0f, paint) }
+                            }
+                            drawImage(art.face)
+                          }
                         }
                     }
                 }
