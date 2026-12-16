@@ -30,42 +30,45 @@ object Parallax {
     private var last = Offset.Zero
     private var smooth = Offset.Zero
 
-    fun start(ctx: Context) {
+    @Synchronized fun start(ctx: Context) {
         sm = sm ?: ctx.getSystemService(SensorManager::class.java)
         users++
         apply()
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         if (users > 0) users--
         apply()
     }
 
     /** A page or panel covering the whole scene: no sensor until it is gone. */
-    fun hold(who: Any, covered: Boolean) {
+    @Synchronized fun hold(who: Any, covered: Boolean) {
         if (if (covered) holds.add(who) else holds.remove(who)) apply()
     }
 
     /** Strength changed in settings. */
-    fun apply() {
+    @Synchronized fun apply() {
         val run = users > 0 && holds.isEmpty() && Store.cfg.value.parallax > 0
         if (!run) unregister() else listen(fast = true)
     }
 
-    private fun unregister() {
+    @Synchronized private fun unregister() {
         if (registered) sm?.unregisterListener(listener)
         registered = false
     }
 
-    private fun listen(fast: Boolean) {
+    @Synchronized private fun listen(fast: Boolean) {
         if (registered && this.fast == fast) return
         unregister()
         this.fast = fast
         still = 0
         val s = sm ?: return
         val acc = s.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-        registered = s.registerListener(listener, acc, if (fast) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_NORMAL)
+        registered = s.registerListener(listener, acc, if (fast) SensorManager.SENSOR_DELAY_GAME else SensorManager.SENSOR_DELAY_NORMAL, sensorH)
     }
+
+    // samples arrive on their own thread: 50 a second must not queue behind a frame on the main one
+    private val sensorH by lazy { android.os.Handler(android.os.HandlerThread("strata-tilt").apply { start() }.looper) }
 
     private val listener = object : SensorEventListener {
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}

@@ -79,8 +79,26 @@ object Sys {
     }
 
     private val netCb = object : ConnectivityManager.NetworkCallback() {
-        override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) = refreshNet()
+        // capabilities change with every flicker of Wi-Fi signal: a new kind of network reads at once,
+        // the same kind at most every 10 s (enough to keep the bars fresh, not a binder burst a second)
+        override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
+            val kind = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+                else -> "other"
+            }
+            if (kind != _net.value.kind) refreshNet() else refreshNetLazily()
+        }
         override fun onLost(n: Network) = refreshNet()
+    }
+
+    private var lastNetRead = 0L
+    @Volatile private var netQueued = false
+    private fun refreshNetLazily() {
+        if (!::app.isInitialized || netQueued) return
+        netQueued = true
+        val wait = (lastNetRead + 10_000 - android.os.SystemClock.uptimeMillis()).coerceAtLeast(80)
+        netH.postDelayed(netJob, wait)
     }
 
     // SIM and IMS queries are binder calls: off the main thread, and a burst of callbacks reads once
@@ -89,10 +107,13 @@ object Sys {
     fun refreshNet() {
         if (!::app.isInitialized) return
         netH.removeCallbacks(netJob)
+        netQueued = true
         netH.postDelayed(netJob, 80)
     }
 
     private fun readNet() {
+        lastNetRead = android.os.SystemClock.uptimeMillis()
+        netQueued = false
         val cm = app.getSystemService(ConnectivityManager::class.java)
         val caps = cm.getNetworkCapabilities(cm.activeNetwork)
         val air = Settings.Global.getInt(app.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) == 1

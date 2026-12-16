@@ -124,12 +124,19 @@ object CcOverlay {
     }
 
     private fun backdrop(path: String?, bundled: Boolean, bg: Int): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
-        val b = when {
-            path != null && java.io.File(path).exists() -> android.graphics.BitmapFactory.decodeFile(path)
-            bundled -> BarService.instance?.assets?.open("wall/blur.jpg")?.use { android.graphics.BitmapFactory.decodeStream(it) }
+        // already blurred: a quarter-width decode upscales to the same picture for a sixteenth of the memory,
+        // decoded mutable so the tint is drawn into it in place, no second full-size copy
+        fun open(): java.io.InputStream? = when {
+            path != null && java.io.File(path).exists() -> java.io.File(path).inputStream()
+            bundled -> BarService.instance?.assets?.open("wall/blur.jpg")
             else -> null
-        } ?: return null
-        val out = b.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+        }
+        val probe = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, probe) } ?: return null
+        var sample = 1
+        while (probe.outWidth / (sample * 2) >= 300) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample; inMutable = true; inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888 }
+        val out = open()?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) } ?: return null
         android.graphics.Canvas(out).drawColor(androidx.compose.ui.graphics.Color(bg).copy(alpha = 0.55f).toArgb())
         out.prepareToDraw()
         out.asImageBitmap()
