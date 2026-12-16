@@ -109,11 +109,18 @@ fun SetupScreen(firstRun: Boolean, close: () -> Unit) {
     LifecycleResumeEffect(Unit) {
         got = granted(ctx)
         if (walking) {
-            val next = listOf("home", "notif", "bar", "lock", "phone", "write").firstOrNull { id ->
-                when (id) { "lock" -> !(got["bar"] == true && Store.cfg.value.lock); else -> got[id] != true }
+            // the lock step needs no system screen: switch it on here and go straight on to the next one
+            var lockOn = Store.cfg.value.lock
+            var next: String?
+            while (true) {
+                next = listOf("home", "notif", "bar", "lock", "phone", "write").firstOrNull { id ->
+                    when (id) { "lock" -> !(got["bar"] == true && lockOn); else -> got[id] != true }
+                }
+                if (next == "lock" && got["bar"] == true) { lockOn = true; scope.launch { Store.update { it.copy(lock = true) } }; continue }
+                break
             }
-            if (next == null || next == "lock" && got["bar"] != true) walking = false
-            else ask(next)
+            if (next == null || next == "lock") walking = false
+            else ask(next!!)
         }
         onPauseOrDispose { }
     }

@@ -367,8 +367,11 @@ private fun LockStatus(cfg: Cfg, screen: Screen, modifier: Modifier) {
         Text(if (net.sims.isEmpty()) (if (net.kind == "none") "No service" else "") else carriers.joinToString(" | "), style = t, maxLines = 1)
         Spacer(Modifier.weight(1f))
         if (cfg.barNet) {
-            val sims = net.sims.joinToString(" ") { s -> "▂▄▆█".take(s.level.coerceIn(0, 4)).padEnd(4, '·') }
-            Text(if (net.kind == "wifi") "󰖩 $sims" else if (net.kind == "air") "󰀝" else sims, style = t.copy(fontFamily = Fonts.mono, fontSize = t.fontSize * 0.85f))
+            if (net.kind == "air") Text("󰀝", style = t.copy(fontFamily = Fonts.mono))
+            else {
+                if (net.kind == "wifi") Text("󰖩", Modifier.padding(end = 6.dp), style = t.copy(fontFamily = Fonts.mono))
+                for ((i, sim) in net.sims.withIndex()) { if (i > 0) Spacer(Modifier.width(5.dp)); SignalBars(sim.level, t.color) }
+            }
             Spacer(Modifier.width(10.dp))
         }
         Text("${if (bat.charging) "⚡ " else ""}${bat.level}%", style = t)

@@ -616,8 +616,21 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
         T.mono(look, s, c, w, 0.5f).copy(shadow = Shadow(p.bg.c().copy(alpha = 0.8f), blurRadius = 8f))
     val bg = if (cfg.barSolid) Modifier.background(p.bg.c().copy(alpha = 0.85f))
     else Modifier.background(Brush.verticalGradient(listOf(p.bg.c().copy(alpha = 0.55f), p.bg.c().copy(alpha = 0f))))
+    // a punch-hole near either edge: keep the time and the pill clear of it
+    val view = androidx.compose.ui.platform.LocalView.current
+    val hole = remember(view) {
+        view.rootWindowInsets?.displayCutout?.boundingRects?.firstOrNull { it.top < 10 }?.let { r ->
+            val w = view.width.toFloat().coerceAtLeast(1f)
+            when {
+                r.centerX() < w / 3 -> r.right / density to 0f
+                r.centerX() > w * 2 / 3 -> 0f to (w - r.left) / density
+                else -> 0f to 0f
+            }
+        } ?: (0f to 0f)
+    }
     Row(
-        modifier.fillMaxWidth().then(bg).statusBarsPadding().padding(horizontal = 18.dp, vertical = 6.dp),
+        modifier.fillMaxWidth().then(bg).statusBarsPadding()
+            .padding(start = maxOf(18f, hole.first + 8f).dp, end = maxOf(18f, hole.second + 8f).dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(Sys.hhmm(now, cfg.hour24), style = t(14f))
@@ -634,13 +647,37 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (cfg.barNet) {
-                val sims = net.sims.joinToString(" ") { s -> "${s.type} " + "▂▄▆█".take(s.level.coerceIn(0, 4)).padEnd(4, '·') }
-                Text(if (net.kind == "wifi") "󰖩 $sims" else if (net.kind == "air") "󰀝" else sims, style = t(10f, w = FontWeight.Normal).copy(fontFamily = Fonts.mono))
+                val glyph = t(11f, w = FontWeight.Normal).copy(fontFamily = Fonts.mono)
+                when {
+                    net.kind == "air" -> Text("󰀝", style = glyph)
+                    net.sims.isEmpty() && net.kind != "wifi" -> Text("󰖪", style = glyph.copy(color = p.muted.c()))
+                    else -> {
+                        if (net.kind == "wifi") Text("󰖩", Modifier.padding(end = 6.dp), style = glyph)
+                        for ((i, sim) in net.sims.withIndex()) {
+                            if (i > 0) Spacer(Modifier.width(6.dp))
+                            // network type only where it matters: the SIM carrying data, off wifi
+                            if (sim.data && net.kind != "wifi" && sim.type.isNotEmpty()) Text(sim.type, Modifier.padding(end = 3.dp), style = t(9f, w = FontWeight.Bold))
+                            SignalBars(sim.level, p.fg.c())
+                        }
+                    }
+                }
+                for (tag in net.ims.sorted()) Text(tag, Modifier.padding(start = 5.dp), style = t(8f, p.fg.c().copy(alpha = 0.75f), FontWeight.Bold))
                 Box(Modifier.padding(horizontal = 8.dp).size(1.dp, 10.dp).background(p.fg.c().copy(alpha = 0.2f)))
             }
             BatteryGlyph(bat.level, bat.charging, p)
             if (cfg.barPct) Text("${bat.level}", style = t(11f), modifier = Modifier.padding(start = 5.dp))
         }
+    }
+}
+
+/** Four rising bars, lit up to [level] (0..4). */
+@Composable
+fun SignalBars(level: Int, color: androidx.compose.ui.graphics.Color, h: androidx.compose.ui.unit.Dp = 10.dp) {
+    Row(verticalAlignment = Alignment.Bottom) {
+        for (i in 0 until 4) Box(
+            Modifier.padding(start = if (i > 0) 1.5.dp else 0.dp).size(2.5.dp, h * (0.4f + 0.2f * i))
+                .background(color.copy(alpha = if (i < level) 1f else 0.28f), RoundedCornerShape(1.dp)),
+        )
     }
 }
 

@@ -310,7 +310,7 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
                 Spacer(Modifier.width(6.dp))
                 Text(s.carrier.ifEmpty { "—" }, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.mono(look, 11f, p.fg.c()))
                 Spacer(Modifier.width(6.dp))
-                Text("▂▄▆█".take(s.level.coerceIn(0, 4)).padEnd(4, '·'), style = T.mono(look, 10f, p.fg.c()))
+                SignalBars(s.level, p.fg.c())
                 Spacer(Modifier.width(14.dp))
             }
             Spacer(Modifier.weight(1f))
