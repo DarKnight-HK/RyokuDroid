@@ -158,7 +158,7 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
             }
             "home" -> s.Section("shell") {
                 s.Toggle("double tap to lock", "on empty home space · needs the Strata bar service", c.tapLock) { put(c.copy(tapLock = it)) }
-                if (c.theme == UiTheme.ryoku) s.TextField("seal glyph", c.mark) { put(c.copy(mark = it.take(1).ifEmpty { "力" })) }
+                if (c.theme == UiTheme.ryoku) s.TextField("seal glyph", c.mark) { put(c.copy(mark = lastGlyph(it, c.mark))) }
                 s.Toggle("dock labels", "show names under pinned apps", c.dockLabels) { put(c.copy(dockLabels = it)) }
             }
             "lock" -> {
@@ -520,4 +520,16 @@ internal class Ui(val p: Pal) {
 
     @Composable
     fun Label(t: String) = Text(t, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = T.sans(14f, p.muted.c()))
+}
+
+
+/**
+ * The seal is one character, a whole one: an emoji or a joined glyph stays intact. Typing next
+ * to the old mark replaces it with the new one, so changing it doesn't need a delete first.
+ */
+internal fun lastGlyph(typed: String, old: String): String {
+    if (typed.isBlank()) return "力"
+    val b = java.text.BreakIterator.getCharacterInstance().apply { setText(typed) }
+    val parts = buildList { var a = b.first(); var e = b.next(); while (e != java.text.BreakIterator.DONE) { add(typed.substring(a, e)); a = e; e = b.next() } }
+    return parts.lastOrNull { it != old && it.isNotBlank() } ?: parts.first()
 }

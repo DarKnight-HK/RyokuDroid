@@ -1,5 +1,6 @@
 package dev.hex.strata
 
+import androidx.compose.ui.graphics.drawscope.clipRect
 import android.content.Context
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -90,8 +91,23 @@ object CcOverlay {
             val backdrop by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, cfg.blur, cfg.pal.bg, cfg.bundled) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { backdrop(cfg.blur, cfg.bundled, cfg.pal.bg) }
             }
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = (a.value / 0.3f).coerceAtMost(1f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }.background(p.bg.c()).noRippleClick { close() }) {
-                backdrop?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
+            // a frosted sheet riding with the panel's edge: the app shows below it until it's all the way
+            // down, and each pixel is filled once instead of a fill, a picture and a fade over the screen
+            val bgc = p.bg.c()
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize().noRippleClick { close() }) {
+                val edge = size.height * a.value
+                if (edge <= 0f) return@Canvas
+                clipRect(bottom = edge) {
+                    val img = backdrop
+                    if (img == null) drawRect(bgc)
+                    else {
+                        // cover-crop, like ContentScale.Crop
+                        val k = maxOf(size.width / img.width, size.height / img.height)
+                        val w = img.width * k; val hh = img.height * k
+                        drawImage(img, dstOffset = androidx.compose.ui.unit.IntOffset(((size.width - w) / 2).toInt(), ((size.height - hh) / 2).toInt()),
+                            dstSize = androidx.compose.ui.unit.IntSize(w.toInt() + 1, hh.toInt() + 1), filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
+                    }
+                }
             }
             // built once and kept while the window is parked: a pull never waits for a first composition
             val open by remember { derivedStateOf { a.value > 0f } }
