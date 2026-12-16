@@ -1,5 +1,6 @@
 package dev.hex.strata.ui
 
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -137,7 +138,7 @@ fun Drawer(
     menu: (App) -> Unit,
     onHeaderDrag: (Float) -> Unit,
     onHeaderDragEnd: (Float) -> Unit,
-    open: Boolean = true,
+    open: () -> Boolean = { true },
 ) {
     val p = cfg.pal
     val look = LocalLook.current
@@ -158,11 +159,14 @@ fun Drawer(
     val needle = q.trim().lowercase()
     val searching = needle.isNotEmpty()
     // parked, not destroyed: each open starts fresh, at the top of All with no search
-    LaunchedEffect(open) {
-        if (!open) {
-            q = ""; scrub = null; focus.clearFocus()
-            pager.scrollToPage(0)
-            lists.forEach { it.scrollToItem(0) }
+    // read in a flow, not as a parameter: opening must not recompose the drawer in its first frame
+    LaunchedEffect(Unit) {
+        snapshotFlow { open() }.collectLatest { o ->
+            if (!o) {
+                q = ""; scrub = null; focus.clearFocus()
+                pager.scrollToPage(0)
+                lists.forEach { it.scrollToItem(0) }
+            }
         }
     }
 

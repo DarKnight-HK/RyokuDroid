@@ -502,7 +502,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                     menu = { menu(it) },
                     onHeaderDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
                     onHeaderDragEnd = { v -> settle(if (v > 300 || (v >= -300 && sheet.value < 0.5f)) 0f else 1f, -v / (hPx * 0.6f)) },
-                    open = drawerOpen,
+                    open = { drawerOpen },
                 )
 
             }
