@@ -509,6 +509,9 @@ class BarService : AccessibilityService() {
         // never over the keyguard, never in the moment it goes away
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         if (!afterUnlock && System.currentTimeMillis() - lockedAt < TOUCH_GRACE) return
+        // home's own panel or drawer is out: never a second panel over it, whichever way the pull
+        // came (the bar, or the stock shade an edge swipe opened, which is collapsed all the same)
+        if (homeSheet && fg == packageName) return
         // one panel everywhere, home included: the same overlay, following the finger
         if (CcOverlay.open(this, follow)) ccOver = fg
     }
@@ -595,6 +598,10 @@ class BarService : AccessibilityService() {
         @Volatile var lockedAt = 0L
         /** Last finger down on our bar: the only thing that may open the panel in an app. */
         @Volatile var topTouchAt = 0L
+        /** Home's own control center or drawer is out (set by home): no pull then opens the overlay panel.
+         *  It opened the overlay panel over home's own one, two full panels drawn every frame. Stepping
+         *  aside instead let the top edge through to the system, which showed the stock bar. */
+        @Volatile var homeSheet = false
         /** A touch this soon after the keyguard went is the unlock gesture's tail, not a pull; any later one is the user's. */
         const val TOUCH_GRACE = 700L
     }
@@ -865,7 +872,7 @@ class BarService : AccessibilityService() {
                     topTouchAt = System.currentTimeMillis()
                     // touches from waking or unlocking are not the user reaching for the bar
                     val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
-                    if (locked || System.currentTimeMillis() - lockedAt < TOUCH_GRACE) fired = true
+                    if (locked || System.currentTimeMillis() - lockedAt < TOUCH_GRACE || (ghost && homeSheet)) fired = true
                     else CcOverlay.prime(this@BarService)
                 }
                 MotionEvent.ACTION_MOVE -> {

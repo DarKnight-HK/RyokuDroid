@@ -206,6 +206,13 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         cc.animateTo(target, spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f), velocity)
     }
     var dragDir by remember { mutableIntStateOf(0) } // -1 drawer, 1 control center
+    // while either sheet is out, a pull on the Strata bar over home opens nothing (see BarService.homeSheet)
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { cc.value > 0f || sheet.value > 0f }.collect { out ->
+            dev.hex.strata.BarService.homeSheet = out
+        }
+    }
+    DisposableEffect(Unit) { onDispose { dev.hex.strata.BarService.homeSheet = false } }
 
     fun launch(a: App, from: Rect?) {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
