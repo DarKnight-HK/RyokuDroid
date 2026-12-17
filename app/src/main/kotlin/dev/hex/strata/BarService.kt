@@ -61,11 +61,13 @@ class BarService : AccessibilityService() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    speed(false)
                     main.removeCallbacks(tick)
                     CcOverlay.hide(this@BarService)
                     raiseLock()
                 }
                 Intent.ACTION_SCREEN_ON -> {
+                    speed(true)
                     lockedAt = System.currentTimeMillis()
                     main.removeCallbacks(tick); tick.run()
                     // woke inside the lock grace period: the keyguard never locked
@@ -74,6 +76,7 @@ class BarService : AccessibilityService() {
                 // fingerprint/face unlocked the keyguard under the overlay
                 Intent.ACTION_USER_PRESENT -> {
                     lockedAt = System.currentTimeMillis()
+                    for (t in longArrayOf(400, 1200, 2600)) main.postDelayed(recheck, t)
                     LockOverlay.hide(this@BarService)
                     LockOverlay.openPending()
                 }
@@ -88,6 +91,23 @@ class BarService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    /** The speed meter runs while the screen is on: started and stopped in step, never twice. */
+    private var speeding = false
+    private fun speed(on: Boolean) {
+        if (on == speeding) return
+        speeding = on
+        Traffic.watch(on)
+    }
+
+    /** Wi-Fi up without internet shows a cross: validation changes with no broadcast, so it is watched. */
+    private val validCb = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(n: android.net.Network, caps: android.net.NetworkCapabilities) {
+            val online = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            main.post { bar?.let { if (it.online != online) { it.online = online; it.invalidate() } } }
+        }
+        override fun onLost(n: android.net.Network) { main.post { bar?.let { it.online = true; it.invalidate() } } }
     }
 
     private fun raiseLock() { if (Store.cfg.value.lock && !callish()) LockOverlay.show(this) }
@@ -151,11 +171,12 @@ class BarService : AccessibilityService() {
             val cm = getSystemService(android.net.ConnectivityManager::class.java)
             val caps = cm.getNetworkCapabilities(cm.activeNetwork)
             val wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+            val online = caps == null || caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             val air = android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1
             val ims = scanIms()
             main.post {
                 val b = bar ?: return@post
-                b.sims = sims; b.wifi = wifi; b.air = air
+                b.sims = sims; b.wifi = wifi; b.air = air; b.online = online
                 Cell.ims = ims; b.ims = ims
                 b.invalidate()
             }
@@ -323,6 +344,9 @@ class BarService : AccessibilityService() {
         })
         // settings live in this process: the bar follows them as they change
         scope.launch { Store.cfg.collectLatest { v.take(it) } }
+        scope.launch { Traffic.rate.collect { r -> v.rate = r; if (v.showNet && !v.ghost) v.invalidate() } }
+        if (getSystemService(PowerManager::class.java).isInteractive) speed(true)
+        barH.post { runCatching { getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(validCb, main) } }
         registerReceiver(events, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
@@ -352,18 +376,13 @@ class BarService : AccessibilityService() {
             return
         }
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) lockedAt = System.currentTimeMillis()
-        // Just woken or unlocked: the keyguard's window fades out over ~1 s and
-        // looks exactly like a pulled shade. No finger pulled anything then.
-        val justUnlocked = System.currentTimeMillis() - lockedAt < UNLOCK_GRACE
-        // The strip over the status bar is what opens our panel; a stock shade opening never does.
-        // Only when it opens under a pull that started on our strip (some systems still see the
-        // edge swipe) is it collapsed, unseen under the panel that is already following the finger.
-        // Anything else that opens it (the keyguard fading out, a swipe in a fullscreen app, a
-        // launcher gesture) is left to the system: no second panel racing the first.
-        if (!justUnlocked && e.packageName == "com.android.systemui" && System.currentTimeMillis() > allowShadeUntil &&
+        // The stock shade never stays: whatever opened it (a pull the strip missed, an edge swipe in a
+        // fullscreen app), it is collapsed unseen and our panel opens in its place. Only a window really
+        // showing the shade's tiles counts; the keyguard fading out after an unlock looks like one by size.
+        if (e.packageName == "com.android.systemui" && System.currentTimeMillis() > allowShadeUntil &&
             !collapsing && shadeOpen()) {
             val fresh = !CcOverlay.showing
-            if (fresh && !callish()) openCc() // a pull the strip never saw (fullscreen app, edge swipe): ours instead
+            if (fresh && !callish()) openCc(afterUnlock = true) // a pull the strip never saw (fullscreen app, edge swipe): ours instead
             CcOverlay.focus(this, false) // hand focus to the shade so back can collapse it
             collapsing = true
             collapseShade(0)
@@ -390,6 +409,15 @@ class BarService : AccessibilityService() {
         bar?.take(Store.cfg.value)
         update()
         retint()
+    }
+
+    /** The keyguard's leaving changes no app window, so no event says the strip is wanted again: look. */
+    private val recheck = Runnable {
+        val full = statusBarGone()
+        if (full != fullscreen) fullscreen = full
+        runCatching { windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }?.root?.packageName?.toString() }
+            .getOrNull()?.let { fg = it }
+        update()
     }
 
     private fun statusBarGone(): Boolean = runCatching {
@@ -463,10 +491,11 @@ class BarService : AccessibilityService() {
     }
 
     /** [follow]: the finger is still down on the bar and will drive the panel. */
-    fun openCc(follow: Boolean = false) {
+    /** [afterUnlock]: the stock shade was really pulled (its tiles are showing), so the unlock grace doesn't apply. */
+    fun openCc(follow: Boolean = false, afterUnlock: Boolean = false) {
         // never over the keyguard, never in the moment it goes away
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
-        if (System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) return
+        if (!afterUnlock && System.currentTimeMillis() - lockedAt < TOUCH_GRACE) return
         // one panel everywhere, home included: the same overlay, following the finger
         if (CcOverlay.open(this, follow)) ccOver = fg
     }
@@ -489,13 +518,22 @@ class BarService : AccessibilityService() {
 
     private fun shadeFocused(): Boolean = runCatching { windows.any { w -> w.isFocused && isShade(w) } }.getOrDefault(false)
 
-    /** The stock shade's window: full width, from the very top, most of the screen tall. */
+    /**
+     * The stock shade's window: full width, from the very top, most of the screen tall, and showing
+     * its quick tiles. The keyguard fading out after an unlock is the same window at the same size,
+     * but never shows the tiles: by size alone it passed for a pulled shade, and the panel opened
+     * on its own over a fingerprint unlock.
+     */
     private fun isShade(w: AccessibilityWindowInfo): Boolean {
         if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) return false
         val screen = getSystemService(WindowManager::class.java).currentWindowMetrics.bounds
         w.getBoundsInScreen(rect)
-        return rect.top <= 0 && rect.width() >= screen.width() * 0.9 && rect.height() > screen.height() * 0.6
+        if (!(rect.top <= 0 && rect.width() >= screen.width() * 0.9 && rect.height() > screen.height() * 0.6)) return false
+        val root = w.root ?: return false
+        if (root.packageName != "com.android.systemui") return false
+        return shadeIds.any { id -> root.findAccessibilityNodeInfosByViewId(id).any { it.isVisibleToUser } }
     }
+    private val shadeIds = listOf("com.android.systemui:id/qqs_tile_layout", "com.android.systemui:id/quick_settings_panel", "com.android.systemui:id/notification_stack_scroller")
 
     private fun shadeOpen(): Boolean = runCatching {
         // the PIN bouncer is a tall SystemUI window too: never touch it
@@ -524,8 +562,10 @@ class BarService : AccessibilityService() {
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(display)
         runCatching { getSystemService(android.media.AudioManager::class.java).removeOnModeChangedListener(modeWatch) }
         LockOverlay.hide(this)
-        CcOverlay.hide(this)
+        CcOverlay.destroy(this)
         main.removeCallbacks(tick)
+        speed(false)
+        runCatching { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(validCb) }
         runCatching { unregisterReceiver(events) }
         bar?.let { runCatching { getSystemService(WindowManager::class.java).removeView(it) } }
         bar = null
@@ -541,8 +581,8 @@ class BarService : AccessibilityService() {
         @Volatile var lockedAt = 0L
         /** Last finger down on our bar: the only thing that may open the panel in an app. */
         @Volatile var topTouchAt = 0L
-        /** After the keyguard was last seen, its window fades out looking like a shade. */
-        const val UNLOCK_GRACE = 2500L
+        /** A touch this soon after the keyguard went is the unlock gesture's tail, not a pull; any later one is the user's. */
+        const val TOUCH_GRACE = 700L
     }
 
     /** time · day on the left, network + battery capsule on the right, camera gap in the middle. */
@@ -554,6 +594,7 @@ class BarService : AccessibilityService() {
         var monoLook = false // the Strata look: interface text in the mono face
         var showDay = true; var showNet = true; var showPct = true
         var sims: List<Sim> = emptyList(); var wifi = false; var ims: Set<String> = emptySet()
+        var rate = Rate(); var online = true
         private var ts = 0.9f
         private val d = resources.displayMetrics.density
         private val mono = resources.getFont(R.font.mono_regular)
@@ -632,6 +673,8 @@ class BarService : AccessibilityService() {
                     style(12f, false, glyph = true); x += text(cv, "󰀝", x, cy, fgc)
                 } else {
                     if (air) { style(11f, false, glyph = true); x += text(cv, "󰀝", x, cy, fgc) + 5 * d }
+                    // the speed, number over unit, ahead of the network it runs on
+                    if (wifi || sims.any { it.data && it.dataOn }) x += speedLabel(cv, x, cy) + 5 * d
                     for (tag in ims.sorted()) {
                         style(7.5f, true)
                         val tw = p.measureText(tag)
@@ -646,7 +689,8 @@ class BarService : AccessibilityService() {
                     }
                     if (!air) for (sim in sims) {
                         if (sim.data && !wifi && sim.type.isNotEmpty()) {
-                            style(8.5f, true); x += text(cv, sim.type, x, cy - 2 * d, fgc) + 3 * d
+                            style(8.5f, true); x += text(cv, sim.type, x, cy - 2 * d, fgc) + 1 * d
+                            if (sim.dataOn) x += arrows(cv, x, cy) + 2 * d else x += 2 * d
                         }
                         for (i in 0 until 4) {
                             if (cv != null) {
@@ -658,7 +702,13 @@ class BarService : AccessibilityService() {
                         }
                         x += 5 * d
                     }
-                    if (wifi) { style(12f, false, glyph = true); x += text(cv, "󰖩", x, cy, fgc) }
+                    if (wifi) {
+                        style(12f, false, glyph = true); val gw = text(cv, "󰖩", x, cy, fgc)
+                        // connected, no internet: the stock bar's cross on the icon
+                        if (!online) { style(7.5f, true, glyph = true); text(cv, "✕", x + gw - 3 * d, cy + 4 * d, urgent) }
+                        x += gw + 1.5f * d
+                        x += arrows(cv, x, cy)
+                    }
                     else if (sims.isEmpty()) { style(12f, false, glyph = true); x += text(cv, "󰖪", x, cy, urgent) }
                 }
                 if (cv != null) { p.color = alpha(fgc, 0.2f); cv.drawRect(x + 8 * d, cy - 5 * d, x + 9 * d, cy + 5 * d, p) }
@@ -682,6 +732,42 @@ class BarService : AccessibilityService() {
             if (charging) { style(10f, false, glyph = true); x += 3 * d + text(cv, "󱐋", x + 3 * d, cy, bc) }
             if (showPct) { style(11f, true, 0.5f); x += 5 * d + text(cv, "$level", x + 5 * d, cy, fgc) }
             return x - x0
+        }
+
+        /** ▲ over ▼, each lit while data moves that way; returns the width. */
+        private fun arrows(cv: Canvas?, x: Float, cy: Float): Float {
+            val w = 5 * d; val h = 10 * d
+            if (cv != null) {
+                val top = cy - h / 2
+                fun tri(up: Boolean, lit: Boolean) {
+                    path.reset()
+                    if (up) { path.moveTo(x + w / 2, top); path.lineTo(x + w, top + h * 0.42f); path.lineTo(x, top + h * 0.42f) }
+                    else { path.moveTo(x, top + h * 0.58f); path.lineTo(x + w, top + h * 0.58f); path.lineTo(x + w / 2, top + h) }
+                    path.close()
+                    p.color = if (lit) fgc else alpha(muted, 0.35f)
+                    cv.drawPath(path, p)
+                }
+                tri(true, rate.up >= 1024); tri(false, rate.down >= 1024)
+            }
+            return w
+        }
+        private val path = android.graphics.Path()
+
+        /** "1.2" over "MB/s", centred on each other; returns the width. */
+        private fun speedLabel(cv: Canvas?, x: Float, cy: Float): Float {
+            val (n, u) = rate.label()
+            p.typeface = sansBold; p.letterSpacing = 0f
+            p.textSize = 8.5f * d; val wn = p.measureText(n)
+            p.typeface = sans; p.textSize = 6.5f * d; val wu = p.measureText(u)
+            val w = maxOf(wn, wu)
+            if (cv != null) {
+                p.color = fgc
+                p.typeface = sansBold; p.textSize = 8.5f * d
+                cv.drawText(n, x + (w - wn) / 2, cy - 0.5f * d, p)
+                p.typeface = sans; p.textSize = 6.5f * d
+                cv.drawText(u, x + (w - wu) / 2, cy + 6.5f * d, p)
+            }
+            return w
         }
 
         /** Over Strata's own screens: catches the pull, draws nothing. */
@@ -753,7 +839,7 @@ class BarService : AccessibilityService() {
                     topTouchAt = System.currentTimeMillis()
                     // touches from waking or unlocking are not the user reaching for the bar
                     val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
-                    if (locked || System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) fired = true
+                    if (locked || System.currentTimeMillis() - lockedAt < TOUCH_GRACE) fired = true
                     else CcOverlay.prime(this@BarService)
                 }
                 MotionEvent.ACTION_MOVE -> {

@@ -53,11 +53,20 @@ class ComposeOverlay(
     private var view: FrameLayout? = null
     private var owner: OverlayOwner? = null
     private var parked = false
-    val showing get() = view != null && !parked
+    /** The system takes an overlay window away with its service (the service restarted, or was
+     *  suspended): a view left detached is no window any more, and is forgotten instead of reused. */
+    private fun alive(): Boolean {
+        val v = view ?: return false
+        if (v.parent != null) return true // a ViewRootImpl, set when added and cleared when the window goes
+        view = null; owner?.destroy(); owner = null; parked = false
+        return false
+    }
+    val showing get() = alive() && !parked
 
     /** True when newly shown. */
     fun show(ctx: Context, content: @Composable () -> Unit): Boolean {
         val wm = ctx.getSystemService(WindowManager::class.java)
+        alive()
         view?.let { v ->
             if (!parked) return false
             parked = false
@@ -115,6 +124,14 @@ class ComposeOverlay(
         lp.flags = if (on) lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
             else lp.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         runCatching { ctx.getSystemService(WindowManager::class.java).updateViewLayout(v, lp) }
+    }
+
+    /** Take the window down for good, parked or not: its service is going away. */
+    fun destroy(ctx: Context) {
+        val v = view ?: return
+        view = null; parked = false
+        owner?.destroy(); owner = null
+        runCatching { ctx.getSystemService(WindowManager::class.java).removeViewImmediate(v) }
     }
 
     fun hide(ctx: Context) {

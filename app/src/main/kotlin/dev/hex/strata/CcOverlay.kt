@@ -60,6 +60,9 @@ object CcOverlay {
 
     fun focus(c: Context, on: Boolean) = host.focus(c, on)
 
+    /** The service is going: the parked window goes with it, so a new service builds a new one. */
+    fun destroy(c: Context) { primed = false; host.destroy(c); Parallax.hold("cc", false) }
+
     /**
      * A finger came down on the bar: wake the parked window now, closed (it draws nothing at 0), so the
      * system's window update is done before the finger has moved and the pull's first frame doesn't wait

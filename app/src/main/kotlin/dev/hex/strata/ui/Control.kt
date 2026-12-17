@@ -188,7 +188,7 @@ private val tileGlyphs = linkedMapOf(
     // the first two rows are what a compact panel shows: the everyday switches
     "wifi" to "󰖩", "data" to "󰳎", "bt" to "󰂯", "hotspot" to "󰀂", "torch" to "󰛨", "dnd" to "󰂛",
     "rotate" to "󰑵", "airplane" to "󰀝", "night" to "󰖔", "location" to "󰍎", "record" to "󰑋", "shot" to "󰹑",
-    "saver" to "󰂏", "dark" to "󰔎", "sound" to "󰕾", "system" to "󰂚", "cast" to "󰐾", "song" to "󰝚", "settings" to "󰒓",
+    "saver" to "󰂏", "dark" to "󰔎", "sound" to "󰕾", "cast" to "󰐾", "song" to "󰝚", "settings" to "󰒓",
 )
 
 /**
@@ -238,11 +238,16 @@ fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: 
             Spacer(Modifier.width(12.dp))
             Box(Modifier.padding(bottom = 6.dp)) { Eyebrow(Sys.dateLine(now)) }
             Spacer(Modifier.weight(1f))
-            if (look.kanji) Text("制御", Modifier.padding(bottom = 4.dp), style = T.jp(18f, p.primary.c()))
+            if (look.kanji) Text("制御", Modifier.padding(bottom = 4.dp, end = 10.dp), style = T.jp(18f, p.primary.c()))
+            // the two ways out of the panel that matter most: Settings, and the power menu
+            HeadButton(p, "󰒓", "Settings") { onClose(); Sw.panel(ctx, "settings") }
+            Spacer(Modifier.width(10.dp))
+            HeadButton(p, "󰐥", "Power menu") { onClose(); BarService.instance?.action("power") ?: Sw.panel(ctx, "access") }
         }
         Tiles(p, onClose, open)
         Spacer(Modifier.height(10.dp))
-        Brightness(p)
+        Brightness(p, open)
+        Sims(p)
         val media by Notifs.media.collectAsState()
         media?.let { Spacer(Modifier.height(10.dp)); MediaCard(p, it) }
         Spacer(Modifier.height(10.dp))
@@ -261,6 +266,62 @@ fun ControlCenter(onDrag: (Float) -> Unit, onDragEnd: (Float) -> Unit, onClose: 
         }
         Box(Modifier.fillMaxWidth().noRippleClick(onClose).padding(top = 12.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(44.dp, 3.dp).background(p.muted.c().copy(alpha = 0.6f)))
+        }
+    }
+}
+
+@Composable
+private fun HeadButton(p: Pal, glyph: String, label: String, on: () -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    Box(
+        Modifier.padding(bottom = 2.dp).size(42.dp).background(p.bg.c().copy(alpha = 0.55f), CircleShape)
+            .border(1.dp, p.muted.c().copy(alpha = 0.25f), CircleShape)
+            .semantics { contentDescription = label; role = Role.Button }
+            .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); on() },
+        contentAlignment = Alignment.Center,
+    ) { Text(glyph, style = T.mono(LocalLook.current, 18f, p.primary.c()).copy(fontFamily = Fonts.mono)) }
+}
+
+/**
+ * One line per SIM: carrier, bars, network (2G…4G+/5G), VoLTE / VoWiFi, roaming, and which
+ * carries data, crossed out while mobile data is off. Under the switches, like the stock carrier line.
+ */
+@Composable
+private fun Sims(p: Pal) {
+    val net by Sys.net.collectAsState()
+    val look = LocalLook.current
+    if (net.sims.isEmpty()) return
+    Spacer(Modifier.height(10.dp))
+    Column(
+        Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.5f), RoundedCornerShape(T.radius(look))).padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        // without phone access only the default SIM's bars can be read: say so, and where to fix it
+        val ctx = LocalContext.current
+        if (!net.access) Text(
+            "Allow phone access to see each SIM, its network and VoLTE ›",
+            Modifier.noRippleClick {
+                runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            },
+            style = T.sans(11f, p.primary.c(), FontWeight.SemiBold),
+        )
+        else for (s in net.sims) Row(verticalAlignment = Alignment.CenterVertically) {
+            val tag = T.eyebrow(look, p.muted.c(), 0.8f)
+            Text(if (net.sims.size > 1) "SIM${s.slot + 1}" else "SIM", style = tag.copy(color = if (s.data) p.primary.c() else p.muted.c()))
+            Spacer(Modifier.width(8.dp))
+            Text(s.carrier.ifEmpty { "No service" }, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.mono(look, 11f, p.fg.c()))
+            Spacer(Modifier.width(8.dp))
+            SignalBars(s.level, p.fg.c())
+            if (s.type.isNotEmpty()) Text(s.type, Modifier.padding(start = 6.dp), style = T.sans(10.5f, p.fg.c(), FontWeight.Bold))
+            if (s.ims.isNotEmpty()) Text(if (s.ims == "VoWiFi") "VoWiFi" else "VoLTE", Modifier.padding(start = 6.dp).border(1.dp, p.muted.c().copy(alpha = 0.6f), RoundedCornerShape(3.dp)).padding(horizontal = 3.dp), style = T.sans(8.5f, p.fg.c().copy(alpha = 0.85f), FontWeight.Bold))
+            if (s.roaming) Text("R", Modifier.padding(start = 6.dp), style = T.sans(10.5f, p.gold.c(), FontWeight.Bold))
+            Spacer(Modifier.weight(1f))
+            if (s.data) Text(
+                if (s.dataOn) "⇅ data" else "data off",
+                Modifier.padding(start = 8.dp),
+                style = T.sans(10.5f, if (s.dataOn) p.primary.c() else p.muted.c(), FontWeight.SemiBold)
+                    .copy(textDecoration = if (s.dataOn) null else androidx.compose.ui.text.style.TextDecoration.LineThrough),
+            )
         }
     }
 }
@@ -322,7 +383,6 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
         "saver" to { sys("tile:battery saver|power saving|saver") },
         "dark" to { sys("tile:dark") },
         "sound" to { open("volume") },
-        "system" to { sys("shade") },
         "cast" to { sys("tile:cast|screen cast|smart view|screen mirror") },
         "song" to { open("music") },
         "settings" to { open("settings") },
@@ -362,63 +422,81 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
         }
     }
 
-    // one line per SIM: carrier, bars, network (2G…4G+/5G), VoLTE / VoWiFi, roaming, and which
-    // carries data, crossed out while mobile data is off. The power menu beside them
-    if (net.sims.isNotEmpty()) {
+    /** What a wide tile says under its name. */
+    fun state(k: String): String? {
+        val lit = on[k] == true
+        return when (k) {
+            "wifi" -> when { net.kind == "wifi" && !net.online -> "No internet"; net.kind == "wifi" -> "Connected"; lit -> "On"; else -> "Off" }
+            "data" -> if (!lit) "Off" else net.sims.firstOrNull { it.data }?.let { s -> listOf(s.carrier, s.type).filter { it.isNotEmpty() }.joinToString(" · ") }?.ifEmpty { "On" } ?: "On"
+            in on.keys -> if (lit) "On" else "Off"
+            else -> null
+        }
+    }
+
+    /** The everyday pair, wide: icon in a disc, name, and its state, like the stock large tiles. */
+    @Composable
+    fun wideTile(k: String, modifier: Modifier) {
+        val lit = on[k] == true
         Row(
-            Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.5f), RoundedCornerShape(T.radius(look))).padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+            modifier
+                .height(64.dp)
+                .padding(horizontal = 3.dp)
+                .background(if (lit) p.primary.c().copy(alpha = 0.85f) else p.bg.c().copy(alpha = 0.55f), RoundedCornerShape(T.radius(look)))
+                .border(1.dp, if (lit) p.primary.c() else p.muted.c().copy(alpha = 0.25f), RoundedCornerShape(T.radius(look)))
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() }, indication = null,
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val l = long[k]
+                        if (l != null) open(l) else editing = true
+                    },
+                ) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); tap[k]?.invoke() }
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                // without phone access only the default SIM's bars can be read: say so, and where to fix it
-                val ctx = LocalContext.current
-                if (!net.access) Text(
-                    "Allow phone access to see each SIM, its network and VoLTE ›",
-                    Modifier.noRippleClick {
-                        runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    },
-                    style = T.sans(11f, p.primary.c(), FontWeight.SemiBold),
-                )
-                else for (s in net.sims) Row(verticalAlignment = Alignment.CenterVertically) {
-                    val tag = T.eyebrow(look, p.muted.c(), 0.8f)
-                    Text(if (net.sims.size > 1) "SIM${s.slot + 1}" else "SIM", style = tag.copy(color = if (s.data) p.primary.c() else p.muted.c()))
-                    Spacer(Modifier.width(8.dp))
-                    Text(s.carrier.ifEmpty { "No service" }, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.mono(look, 11f, p.fg.c()))
-                    Spacer(Modifier.width(8.dp))
-                    SignalBars(s.level, p.fg.c())
-                    if (s.type.isNotEmpty()) Text(s.type, Modifier.padding(start = 6.dp), style = T.sans(10.5f, p.fg.c(), FontWeight.Bold))
-                    if (s.ims.isNotEmpty()) Text(if (s.ims == "VoWiFi") "VoWiFi" else "VoLTE", Modifier.padding(start = 6.dp).border(1.dp, p.muted.c().copy(alpha = 0.6f), RoundedCornerShape(3.dp)).padding(horizontal = 3.dp), style = T.sans(8.5f, p.fg.c().copy(alpha = 0.85f), FontWeight.Bold))
-                    if (s.roaming) Text("R", Modifier.padding(start = 6.dp), style = T.sans(10.5f, p.gold.c(), FontWeight.Bold))
-                    if (s.data) Text(
-                        if (s.dataOn) "⇅ data" else "data off",
-                        Modifier.padding(start = 8.dp),
-                        style = T.sans(10.5f, if (s.dataOn) p.primary.c() else p.muted.c(), FontWeight.SemiBold)
-                            .copy(textDecoration = if (s.dataOn) null else androidx.compose.ui.text.style.TextDecoration.LineThrough),
-                    )
-                }
+            Box(Modifier.size(38.dp).background(if (lit) p.bg.c().copy(alpha = 0.22f) else p.fg.c().copy(alpha = 0.08f), CircleShape), contentAlignment = Alignment.Center) {
+                Text(tileGlyphs[k]!!, style = T.mono(look, 18f, if (lit) p.bg.c() else p.fg.c()).copy(fontFamily = Fonts.mono))
             }
-            Text("󰐥", Modifier.semantics { contentDescription = "Power menu"; role = Role.Button }.noRippleClick { sys("power") }.padding(horizontal = 12.dp, vertical = 2.dp), style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(T.label(look, k), maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(13.5f, if (lit) p.bg.c() else p.fg.c(), FontWeight.SemiBold))
+                state(k)?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis, style = T.sans(11.5f, if (lit) p.bg.c().copy(alpha = 0.8f) else p.muted.c())) }
+            }
         }
-        Spacer(Modifier.height(8.dp))
     }
 
     if (!editing) {
-        val rows = shown.chunked(4)
-        for (row in if (allTiles) rows else rows.take(2)) {
+        // the first two wide, then the rest four to a row; compact shows the wide pair and one row
+        val wide = shown.take(2)
+        val rows = shown.drop(2).chunked(4)
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+            for (k in wide) wideTile(k, Modifier.weight(1f))
+            repeat(2 - wide.size) { Spacer(Modifier.weight(1f)) }
+        }
+        for (row in if (allTiles) rows else rows.take(1)) {
             Row(Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
                 for (k in row) tile(k, Modifier.weight(1f))
                 repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
-        Row(Modifier.fillMaxWidth()) {
-            if (rows.size > 2) Text(
-                if (allTiles) "⌃  FEWER" else "⌄  ALL ${shown.size} TILES",
-                Modifier.weight(1f).heightIn(min = 44.dp).noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); allTiles = !allTiles }
-                    .semantics { role = Role.Button }.padding(vertical = 13.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.primary.c(), 0.85f),
+        // one quiet line: the rest of the switches in the middle, editing at the side
+        Box(Modifier.fillMaxWidth().height(36.dp)) {
+            if (rows.size > 1) Row(
+                Modifier.align(Alignment.Center).background(p.fg.c().copy(alpha = 0.08f), CircleShape).border(1.dp, p.muted.c().copy(alpha = 0.25f), CircleShape)
+                    .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); allTiles = !allTiles }
+                    .semantics { role = Role.Button; contentDescription = if (allTiles) "Fewer tiles" else "All tiles" }
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (allTiles) "⌃" else "⌄", style = T.sans(13f, p.primary.c(), FontWeight.Bold))
+                Spacer(Modifier.width(6.dp))
+                Text(if (allTiles) "Fewer" else "${rows.drop(1).sumOf { it.size }} more", style = T.sans(12f, p.fg.c(), FontWeight.SemiBold))
+            }
+            Text(
+                "Edit", Modifier.align(Alignment.CenterEnd).noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); editing = true }
+                    .semantics { role = Role.Button }.padding(horizontal = 10.dp, vertical = 8.dp),
+                style = T.sans(12f, p.muted.c(), FontWeight.SemiBold),
             )
-            Text("EDIT TILES", Modifier.weight(1f).heightIn(min = 44.dp).noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); editing = true }
-                .semantics { role = Role.Button }.padding(vertical = 13.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = T.eyebrow(look, p.muted.c(), 0.85f))
         }
         return
     }
@@ -506,12 +584,17 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
 
 
 @Composable
-private fun Brightness(p: Pal) {
+private fun Brightness(p: Pal, open: Boolean = true) {
     val ctx = LocalContext.current
     val look = LocalLook.current
     val cr = ctx.contentResolver
-    var v by remember { mutableFloatStateOf(Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f) }
+    // the real level is the float one (auto brightness moves it, the old 0-255 one goes stale), and the
+    // slider is spaced by how bright it looks, as the stock one is: by raw level it sat near the left
+    fun read() = Bright.toSlider(Settings.System.getFloat(cr, "screen_brightness_float", Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f))
+    var v by remember { mutableFloatStateOf(read()) }
     var auto by remember { mutableStateOf(Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) == 1) }
+    // the panel is kept built between pulls: each opening reads both again
+    LaunchedEffect(open) { if (open) { v = read(); auto = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) == 1 } }
     Row(
         Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.55f), RoundedCornerShape(T.radius(look))).padding(horizontal = 14.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -520,7 +603,7 @@ private fun Brightness(p: Pal) {
         Slider(
             v, {
                 v = it
-                if (Settings.System.canWrite(ctx)) Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (it * 255).toInt().coerceIn(1, 255))
+                if (Settings.System.canWrite(ctx)) Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (Bright.toLevel(it) * 255).toInt().coerceIn(1, 255))
             },
             Modifier.weight(1f).padding(horizontal = 6.dp),
             onValueChangeFinished = { if (!Settings.System.canWrite(ctx)) Sw.panel(ctx, "write") },
@@ -534,6 +617,20 @@ private fun Brightness(p: Pal) {
             },
             contentAlignment = Alignment.Center,
         ) { Text("A", style = T.mono(look, 12f, if (auto) p.bg.c() else p.fg.c(), FontWeight.Bold)) }
+    }
+}
+
+/** The stock slider's curve (HLG): slider position to the linear level and back, both 0..1. */
+internal object Bright {
+    private const val R = 0.5f; private const val A = 0.17883277f; private const val B = 0.28466892f; private const val C = 0.5599107f
+    fun toSlider(level: Float): Float {
+        val n = level.coerceIn(0f, 1f) * 12
+        return (if (n <= 1f) kotlin.math.sqrt(n) * R else A * kotlin.math.ln(n - B) + C).coerceIn(0f, 1f)
+    }
+    fun toLevel(slider: Float): Float {
+        val r = slider.coerceIn(0f, 1f)
+        val n = if (r <= R) (r / R) * (r / R) else kotlin.math.exp((r - C) / A) + B
+        return (n / 12).coerceIn(0f, 1f)
     }
 }
 

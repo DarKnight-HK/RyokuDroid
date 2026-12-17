@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.hex.strata.App
 import dev.hex.strata.Apps
 import dev.hex.strata.Cfg
@@ -418,7 +419,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             if (i == 0) Spacer(Modifier.fillMaxSize())
             else Workspace(
                 i, lists.ws[i - 1].mapNotNull { byPkg[it] }, p, ::launch, { menu(it, i) },
-                if (lists.ws.size > 1 && i == lists.ws.size) ({ lists.removeWorkspace(i) }) else null,
+                // any workspace can go, full or not: its apps stay in the drawer
+                { lists.removeWorkspace(i); scope.launch { pager.scrollToPage((i - 1).coerceAtLeast(0)) } },
                 es, { pkg -> lists.removeFromWorkspace(pkg) }, { addTo(sheets, apps, lists, i, p) },
             )
         }
@@ -641,6 +643,14 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
     val now by Sys.now.collectAsState()
     val bat by Sys.battery.collectAsState()
     val net by Sys.net.collectAsState()
+    // the speed reads once a second only while home is up and lit
+    val live by Sys.live.collectAsState()
+    DisposableEffect(live, cfg.barNet) {
+        val on = live && cfg.barNet
+        if (on) dev.hex.strata.Traffic.watch(true)
+        onDispose { if (on) dev.hex.strata.Traffic.watch(false) }
+    }
+    val rate by dev.hex.strata.Traffic.rate.collectAsState()
     val look = LocalLook.current
     fun t(s: Float, c: androidx.compose.ui.graphics.Color = p.fg.c(), w: FontWeight = FontWeight.Bold) =
         T.mono(look, s, c, w, 0.5f).copy(shadow = Shadow(p.bg.c().copy(alpha = 0.8f), blurRadius = 8f))
@@ -679,7 +689,7 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
                 .then(if (mid != null) Modifier.widthIn(max = (mid.second - 18f - 10f).dp) else Modifier)
                 .background(p.bg.c().copy(alpha = 0.45f), CircleShape)
                 .border(1.dp, p.fg.c().copy(alpha = 0.10f), CircleShape)
-                .padding(horizontal = if (mid != null) 8.dp else 10.dp, vertical = 4.dp),
+                .padding(horizontal = if (mid != null) 7.dp else 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (cfg.barNet) {
@@ -688,22 +698,62 @@ private fun TopBar(cfg: Cfg, wPx: Float, hPx: Float, modifier: Modifier) {
                     net.kind == "air" -> Text("󰀝", style = glyph)
                     net.sims.isEmpty() && net.kind != "wifi" -> Text("󰖪", style = glyph.copy(color = p.muted.c()))
                     else -> {
-                        if (net.kind == "wifi") Text("󰖩", Modifier.padding(end = 6.dp), style = glyph)
+                        if (net.kind != "none") Speed(rate, p.fg.c(), Modifier.padding(end = if (mid != null) 4.dp else 6.dp))
+                        if (net.kind == "wifi") {
+                            Box {
+                                Text("󰖩", style = glyph)
+                                // up but no internet: the stock bar's cross
+                                if (!net.online) Text("✕", Modifier.align(Alignment.BottomEnd).offset(x = 3.dp, y = 2.dp), style = t(7f, p.urgent.c(), FontWeight.Bold))
+                            }
+                            Arrows(rate, p.fg.c(), Modifier.padding(start = 2.dp, end = 6.dp))
+                        }
                         for ((i, sim) in net.sims.withIndex()) {
-                            if (i > 0) Spacer(Modifier.width(6.dp))
+                            if (i > 0) Spacer(Modifier.width(if (mid != null) 4.dp else 6.dp))
                             // network type only where it matters: the SIM carrying data, off wifi
-                            if (sim.data && net.kind != "wifi" && sim.type.isNotEmpty()) Text(sim.type, Modifier.padding(end = 3.dp), style = t(9f, w = FontWeight.Bold))
+                            if (sim.data && net.kind != "wifi" && sim.type.isNotEmpty()) {
+                                Text(sim.type, style = t(9f, w = FontWeight.Bold))
+                                if (net.kind == "cell") Arrows(rate, p.fg.c(), Modifier.padding(start = 1.dp, end = 3.dp)) else Spacer(Modifier.width(3.dp))
+                            }
                             SignalBars(sim.level, p.fg.c())
                         }
                     }
                 }
                 // beside a centred hole there is no room for the VoLTE / VoWiFi tags: the control center shows them
                 if (mid == null) for (tag in net.ims.sorted()) Text(tag, Modifier.padding(start = 5.dp), style = t(8f, p.fg.c().copy(alpha = 0.75f), FontWeight.Bold))
-                Box(Modifier.padding(horizontal = if (mid != null) 6.dp else 8.dp).size(1.dp, 10.dp).background(p.fg.c().copy(alpha = 0.2f)))
+                Box(Modifier.padding(horizontal = if (mid != null) 4.dp else 8.dp).size(1.dp, 10.dp).background(p.fg.c().copy(alpha = 0.2f)))
             }
             BatteryGlyph(bat.level, bat.charging, p)
-            if (cfg.barPct) Text("${bat.level}", style = t(11f), modifier = Modifier.padding(start = 5.dp))
+            if (cfg.barPct) Text("${bat.level}", style = t(11f), modifier = Modifier.padding(start = 5.dp), maxLines = 1, softWrap = false)
         }
+    }
+}
+
+/** The speed, number over unit, small as the stock bar has it. */
+@Composable
+fun Speed(r: dev.hex.strata.Rate, c: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
+    val (n, u) = r.label()
+    val st = androidx.compose.ui.text.TextStyle(color = c, fontSize = 8.sp, lineHeight = 8.5.sp, fontWeight = FontWeight.Bold, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(n, style = st, maxLines = 1)
+        Text(u, style = st.copy(fontSize = 6.5.sp, lineHeight = 7.sp, fontWeight = FontWeight.Normal), maxLines = 1)
+    }
+}
+
+/** ▲ over ▼, each lit while data moves that way. */
+@Composable
+fun Arrows(r: dev.hex.strata.Rate, c: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Canvas(modifier.size(5.dp, 10.dp)) {
+        val w = size.width; val h = size.height
+        fun tri(up: Boolean, lit: Boolean) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                if (up) { moveTo(w / 2, 0f); lineTo(w, h * 0.42f); lineTo(0f, h * 0.42f) }
+                else { moveTo(0f, h * 0.58f); lineTo(w, h * 0.58f); lineTo(w / 2, h) }
+                close()
+            }
+            drawPath(path, c.copy(alpha = if (lit) 1f else 0.28f))
+        }
+        tri(true, r.up >= 1024)
+        tri(false, r.down >= 1024)
     }
 }
 
@@ -805,7 +855,19 @@ private fun Workspace(
                 style = if (look.mono) T.eyebrow(look, p.muted.c(), 1.1f) else T.sans(15f, p.muted.c(), FontWeight.SemiBold),
             )
             Spacer(Modifier.weight(1f))
-            if (list.isEmpty() && remove != null) Text("[remove]", style = T.mono(look, 11f, p.muted.c()), modifier = Modifier.noRippleClick(remove))
+            // shown while editing, or on an empty page; a page with apps asks once more before it goes
+            if (remove != null && (es.editing || list.isEmpty())) {
+                var sure by remember(i, list.size) { mutableStateOf(list.isEmpty()) }
+                val haptic = LocalHapticFeedback.current
+                Text(
+                    if (!sure) (if (look.mono) "[DELETE PAGE]" else "Delete page") else (if (list.isEmpty()) (if (look.mono) "[DELETE]" else "Delete") else (if (look.mono) "[TAP AGAIN · ${list.size} APPS LEAVE]" else "Tap again to delete")),
+                    style = if (look.mono) T.mono(look, 11f, if (sure && list.isNotEmpty()) p.urgent.c() else p.muted.c()) else T.sans(13f, if (sure && list.isNotEmpty()) p.urgent.c() else p.primary.c(), FontWeight.SemiBold),
+                    modifier = Modifier
+                        .background(p.bg.c().copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.LongPress); if (sure) remove() else sure = true }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
         }
         Spacer(Modifier.height(14.dp))
         if (list.isEmpty() && es.editing) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { AddSlot(64.dp, p, onAdd) }

@@ -19,7 +19,54 @@ data class Battery(val level: Int = 0, val charging: Boolean = false)
 
 /** kind: wifi, cell, other, none, air. */
 /** [access]: phone access granted, so [sims] carry carrier, network and VoLTE (read off the main thread). */
-data class Net(val kind: String = "none", val sims: List<Sim> = emptyList(), val ims: Set<String> = emptySet(), val access: Boolean = true)
+/** [online]: the system checked the network reaches the internet (false: Wi-Fi up, no internet). */
+data class Net(val kind: String = "none", val sims: List<Sim> = emptyList(), val ims: Set<String> = emptySet(), val access: Boolean = true, val online: Boolean = true)
+
+/** Bytes a second, down and up, over every network. */
+data class Rate(val down: Long = 0, val up: Long = 0) {
+    val active get() = down + up
+    /** "1.2" over "MB/s", the way the stock bar writes it. */
+    fun label(): Pair<String, String> {
+        val b = down + up
+        return when {
+            b < 1000 -> "$b" to "B/s"
+            b < 1000_000 -> (if (b < 10_000) "%.1f".format(b / 1000.0) else "${b / 1000}") to "KB/s"
+            else -> (if (b < 10_000_000) "%.1f".format(b / 1e6) else "${b / 1_000_000}") to "MB/s"
+        }
+    }
+}
+
+/**
+ * The network speed, read from the kernel's counters once a second, and only while something showing it
+ * is up and the screen is on: a file read, no binder, no radio wake.
+ */
+object Traffic {
+    private val _rate = MutableStateFlow(Rate())
+    val rate: StateFlow<Rate> = _rate
+    private val main = Handler(Looper.getMainLooper())
+    private var users = 0
+    private var rx = -1L
+    private var tx = -1L
+    private var at = 0L
+    private val tick = object : Runnable {
+        override fun run() {
+            val r = android.net.TrafficStats.getTotalRxBytes()
+            val t = android.net.TrafficStats.getTotalTxBytes()
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (rx >= 0 && r >= rx && t >= tx && now > at) {
+                val dt = (now - at) / 1000.0
+                val v = Rate(((r - rx) / dt).toLong(), ((t - tx) / dt).toLong())
+                if (v != _rate.value) _rate.value = v
+            }
+            rx = r; tx = t; at = now
+            main.postDelayed(this, 1000)
+        }
+    }
+    @Synchronized fun watch(on: Boolean) {
+        if (on) { if (users++ == 0) { rx = -1; main.removeCallbacks(tick); tick.run() } }
+        else if (users > 0 && --users == 0) { main.removeCallbacks(tick); _rate.value = Rate() }
+    }
+}
 
 /**
  * Live phone state, pushed by the system instead of polled. Watching starts
@@ -87,7 +134,8 @@ object Sys {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
                 else -> "other"
             }
-            if (kind != _net.value.kind) refreshNet() else refreshNetLazily()
+            val online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (kind != _net.value.kind || online != _net.value.online) refreshNet() else refreshNetLazily()
         }
         override fun onLost(n: Network) = refreshNet()
     }
@@ -126,7 +174,8 @@ object Sys {
         val sims = runCatching { Cell.sims(app) }.getOrDefault(emptyList())
         val ims = sims.mapNotNullTo(mutableSetOf()) { it.ims.ifEmpty { null } }
         val access = app.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        _net.value = Net(kind, sims, ims, access)
+        val online = caps == null || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        _net.value = Net(kind, sims, ims, access, online)
     }
 
     /** A window that shows state became visible. */
