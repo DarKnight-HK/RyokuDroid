@@ -48,19 +48,41 @@ object CcOverlay {
     fun send(e: Ev) { events.trySend(e) }
 
     fun open(svc: Context, follow: Boolean): Boolean {
+        primed = false
         host.show(svc) { StrataTheme { Panel() } }
         if (!host.showing) return false
         send(Open(follow))
-        focus(svc, true) // back must reach the panel, not the app under it
+        // focus (for back) is taken once it's all the way open: taken on the first frame, the app
+        // under it lost focus mid-pull and the system bars animated back over it, re-laying out
+        // that whole window on every frame of the pull
         return true
     }
 
     fun focus(c: Context, on: Boolean) = host.focus(c, on)
 
+    /**
+     * A finger came down on the bar: wake the parked window now, closed (it draws nothing at 0), so the
+     * system's window update is done before the finger has moved and the pull's first frame doesn't wait
+     * on it. [cancel] parks it again when the touch ends without opening anything.
+     */
+    private var primed = false
+    fun prime(svc: Context) {
+        if (host.showing) return
+        host.show(svc) { StrataTheme { Panel() } }
+        primed = host.showing
+    }
+    fun cancel(svc: Context) {
+        if (!primed) return
+        primed = false
+        if (host.showing) host.hide(svc)
+    }
+
     /** Instantly, no animation: an app or the stock shade is opening. */
     fun hide(c: Context) {
         if (!host.showing) return
+        primed = false
         host.hide(c)
+        Parallax.hold("cc", false)
         BarService.instance?.closed()
     }
 
@@ -78,6 +100,13 @@ object CcOverlay {
                 if (t == 0f) BarService.instance?.let { hide(it) }
             }
             fun close() = to(0f)
+            // home's tilt redraws under a panel that covers it whole: held while it's all the way down
+            LaunchedEffect(Unit) {
+                androidx.compose.runtime.snapshotFlow { a.value >= 1f }.collect { full ->
+                    Parallax.hold("cc", full)
+                    if (full) BarService.instance?.let { focus(it, true) } // back must reach the panel, not the app under it
+                }
+            }
             LaunchedEffect(Unit) {
                 for (e in events) when (e) {
                     is Open -> { a.snapTo(0f); if (!e.follow) to(1f) }

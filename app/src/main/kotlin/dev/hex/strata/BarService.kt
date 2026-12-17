@@ -754,6 +754,7 @@ class BarService : AccessibilityService() {
                     // touches from waking or unlocking are not the user reaching for the bar
                     val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
                     if (locked || System.currentTimeMillis() - lockedAt < UNLOCK_GRACE) fired = true
+                    else CcOverlay.prime(this@BarService)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     vt?.addMovement(e)
@@ -766,7 +767,7 @@ class BarService : AccessibilityService() {
                     val v = vt?.yVelocity ?: 0f
                     vt?.recycle(); vt = null
                     // a tap opens it fully; a touch the system cancelled is no tap
-                    if (!fired) { if (e.actionMasked == MotionEvent.ACTION_UP) openCc() }
+                    if (!fired) { if (e.actionMasked == MotionEvent.ACTION_UP) openCc() else CcOverlay.cancel(this@BarService) }
                     else if (following) CcOverlay.send(CcOverlay.End(v))
                     fired = true; following = false
                 }
