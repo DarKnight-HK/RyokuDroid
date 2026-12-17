@@ -26,6 +26,9 @@ enum class IconStyle { original, tinted, themed, grey }
 /** The launcher's built-in themes, each one tap in Settings → Theme. */
 enum class UiTheme { strata, ryoku, mono, pop }
 
+/** What plays when a charger goes in: ring (ColorOS-like), bubbles (HyperOS-like), liquid (OriginOS-like), edge (light, Strata's own). */
+enum class ChargeAnim { off, ring, bubbles, liquid, edge }
+
 /** Lock screen widgets, drawn top-to-bottom in the user's order. */
 val lockWidgetIds = listOf("seal", "clock", "date", "battery", "text", "alarm", "calendar", "progress", "hint")
 
@@ -78,6 +81,7 @@ data class Cfg(
     val barNet: Boolean = true, // status bar: network cluster
     val barPct: Boolean = true, // status bar: battery number
     val barSolid: Boolean = false, // home status bar on a solid strip instead of a fade
+    val chargeAnim: ChargeAnim = ChargeAnim.liquid,
     val tapLock: Boolean = true, // double tap empty home space to lock
     val wallX: Double = 0.0, // crop focus, -1..1
     val wallY: Double = 0.0,
@@ -354,6 +358,7 @@ data class Cfg(
         put("barNet", barNet)
         put("barPct", barPct)
         put("barSolid", barSolid)
+        put("chargeAnim", chargeAnim.name)
         put("tapLock", tapLock)
         put("wallX", wallX)
         put("wallY", wallY)
@@ -421,6 +426,7 @@ data class Cfg(
                 barNet = bool("barNet", d.barNet),
                 barPct = bool("barPct", d.barPct),
                 barSolid = bool("barSolid", d.barSolid),
+                chargeAnim = en("chargeAnim", ChargeAnim.entries.toTypedArray(), d.chargeAnim),
                 tapLock = bool("tapLock", d.tapLock),
                 wallX = dbl("wallX") ?: 0.0,
                 wallY = dbl("wallY") ?: 0.0,

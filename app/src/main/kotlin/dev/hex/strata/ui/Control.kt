@@ -279,7 +279,7 @@ private fun HeadButton(p: Pal, glyph: String, label: String, on: () -> Unit) {
             .semantics { contentDescription = label; role = Role.Button }
             .noRippleClick { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); on() },
         contentAlignment = Alignment.Center,
-    ) { Text(glyph, style = T.mono(LocalLook.current, 18f, p.primary.c()).copy(fontFamily = Fonts.mono)) }
+    ) { InkGlyph(glyph, p.primary.c(), 18.dp) }
 }
 
 /**

@@ -48,6 +48,8 @@ class ComposeOverlay(
     private val transparent: Boolean,
     private val focusable: Boolean,
     private val keep: Boolean = false,
+    /** False: touches pass through to whatever is under it (a passing animation). */
+    private val touchable: Boolean = true,
     private val onBack: (() -> Unit)? = null,
 ) {
     private var view: FrameLayout? = null
@@ -96,6 +98,7 @@ class ComposeOverlay(
         var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
         if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,

@@ -54,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.hex.strata.ChargeAnim
+import dev.hex.strata.ChargeOverlay
 import dev.hex.strata.BarService
 import dev.hex.strata.Cfg
 import dev.hex.strata.ClockStyle
@@ -192,6 +194,18 @@ fun SettingsScreen(host: SettingsHost, start: String? = null) {
                     s.Toggle("battery number", "percentage next to the glyph", c.barPct) { put(c.copy(barPct = it)) }
                     s.Toggle("solid strip", "home bar on a solid band instead of a fade", c.barSolid) { put(c.copy(barSolid = it)) }
                     s.Action("Strata bar everywhere", if (BarService.instance != null) "on · accessibility → Strata bar" else "replace the stock bar + shade in every app · accessibility → Strata bar") { Sw.panel(ctx, "access") }
+                }
+                Spacer(Modifier.height(20.dp))
+                s.Section("charging animation") {
+                    s.Label("ring · ColorOS-like   bubbles · HyperOS-like   liquid · OriginOS-like   edge · light, no dim")
+                    s.Segments(ChargeAnim.entries, c.chargeAnim) { put(c.copy(chargeAnim = it)) }
+                    if (c.chargeAnim != ChargeAnim.off) Box(
+                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp).fillMaxWidth().height(260.dp)
+                            .clip(RoundedCornerShape(18.dp)).background(Color(0xFF0B0B0F)),
+                    ) { key(c.chargeAnim) { ChargeFx(c.chargeAnim, 72, 0, loop = true) } }
+                    s.Action("play it now", if (BarService.instance != null) "over the whole screen, as when a charger goes in" else "needs the Strata bar") {
+                        BarService.instance?.let { ChargeOverlay.play(it, c.chargeAnim) } ?: Sw.panel(ctx, "access")
+                    }
                 }
             }
             "drawer" -> s.Section("layout") {

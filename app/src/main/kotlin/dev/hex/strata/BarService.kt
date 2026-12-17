@@ -57,6 +57,8 @@ class BarService : AccessibilityService() {
         }
     }
 
+    /** A charger went in with the screen off: played when the screen comes on soon after. */
+    private var pluggedAt = 0L
     private val events = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
@@ -64,12 +66,15 @@ class BarService : AccessibilityService() {
                     speed(false)
                     main.removeCallbacks(tick)
                     CcOverlay.hide(this@BarService)
+                    ChargeOverlay.hide(this@BarService)
                     raiseLock()
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     speed(true)
                     lockedAt = System.currentTimeMillis()
                     main.removeCallbacks(tick); tick.run()
+                    // the charger going in woke the screen: play it now that it can be seen
+                    if (System.currentTimeMillis() - pluggedAt < 2500 && !callish()) { pluggedAt = 0; ChargeOverlay.play(this@BarService) }
                     // woke inside the lock grace period: the keyguard never locked
                     if (!getSystemService(KeyguardManager::class.java).isKeyguardLocked) LockOverlay.hide(this@BarService)
                 }
@@ -80,6 +85,12 @@ class BarService : AccessibilityService() {
                     LockOverlay.hide(this@BarService)
                     LockOverlay.openPending()
                 }
+                Intent.ACTION_POWER_CONNECTED -> {
+                    if (callish()) return
+                    if (getSystemService(android.os.PowerManager::class.java).isInteractive) { pluggedAt = 0; ChargeOverlay.play(this@BarService) }
+                    else pluggedAt = System.currentTimeMillis()
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> { pluggedAt = 0; ChargeOverlay.hide(this@BarService) }
                 Intent.ACTION_AIRPLANE_MODE_CHANGED, "android.net.conn.CONNECTIVITY_CHANGE" -> main.postDelayed({ refreshNet() }, 800)
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val b = bar ?: return
@@ -352,6 +363,8 @@ class BarService : AccessibilityService() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
             @Suppress("DEPRECATION") addAction(android.net.ConnectivityManager.CONNECTIVITY_ACTION)
             addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
         })
@@ -563,6 +576,7 @@ class BarService : AccessibilityService() {
         runCatching { getSystemService(android.media.AudioManager::class.java).removeOnModeChangedListener(modeWatch) }
         LockOverlay.hide(this)
         CcOverlay.destroy(this)
+        ChargeOverlay.destroy(this)
         main.removeCallbacks(tick)
         speed(false)
         runCatching { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(validCb) }
@@ -629,15 +643,21 @@ class BarService : AccessibilityService() {
         // and a service context's window metrics may carry no cutout at all
         private var sideAt = -1
         private var sideW = 0f
+        /** A camera hole in the middle third: the capsule has only the right half. */
+        private var centred = false
         private val side: Float get() {
             if (sideAt != width) {
                 sideAt = width
                 val hole = dev.hex.strata.ui.topCutout(this)
+                centred = hole != null && hole.centerX() > width / 3f && hole.centerX() < width * 2 / 3f
                 val gap = if (hole == null) 0f else hole.width() + 70 * d
                 sideW = (width - gap) / 2 - 18 * d
             }
             return sideW
         }
+        /** Dropped, in this order, before the capsule is shrunk: as home does beside a centred hole. */
+        private var noIms = false
+        private var noSpeed = false
 
         /** Interface text as home draws it: the Strata look uses the mono face, the
          *  others the system sans, 6% larger with most tracking taken out. */
@@ -674,8 +694,8 @@ class BarService : AccessibilityService() {
                 } else {
                     if (air) { style(11f, false, glyph = true); x += text(cv, "󰀝", x, cy, fgc) + 5 * d }
                     // the speed, number over unit, ahead of the network it runs on
-                    if (wifi || sims.any { it.data && it.dataOn }) x += speedLabel(cv, x, cy) + 5 * d
-                    for (tag in ims.sorted()) {
+                    if (!noSpeed && (wifi || sims.any { it.data && it.dataOn })) x += speedLabel(cv, x, cy) + 5 * d
+                    if (!noIms) for (tag in ims.sorted()) {
                         style(7.5f, true)
                         val tw = p.measureText(tag)
                         if (cv != null) {
@@ -791,10 +811,16 @@ class BarService : AccessibilityService() {
                 text(cv, day.format(now).uppercase(Locale.US).replace(".", ""), x, cy, alpha(fgc, 0.7f))
             }
             // right capsule: shrunk to fit beside the camera hole, never clipped
-            val pad = 10 * d
-            val items = cluster(null, 0f, cy)
+            val room = side
+            val pad = (if (centred) 7 else 10) * d
+            // what home shows: no VoLTE tags beside a centred hole (the panel has them), then the
+            // speed goes before anything is shrunk, and never below 90%, which read as tiny
+            noIms = centred; noSpeed = false
+            var items = cluster(null, 0f, cy)
+            if (items + 2 * pad > room && !noIms) { noIms = true; items = cluster(null, 0f, cy) }
+            if (items + 2 * pad > room) { noSpeed = true; items = cluster(null, 0f, cy) }
             val right = width - 18 * d
-            val k = if (items + 2 * pad > side) side / (items + 2 * pad) else 1f
+            val k = if (items + 2 * pad > room) maxOf(0.9f, room / (items + 2 * pad)) else 1f
             cv.save()
             cv.scale(k, k, right, cy)
             val pillL = right - items - 2 * pad

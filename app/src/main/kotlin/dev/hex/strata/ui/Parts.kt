@@ -10,6 +10,8 @@ import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -238,3 +240,23 @@ val safeTopInsets: androidx.compose.foundation.layout.WindowInsets
         .only(androidx.compose.foundation.layout.WindowInsetsSides.Top)
 
 fun androidx.compose.ui.Modifier.safeTopPadding() = this.then(androidx.compose.ui.Modifier.composed { windowInsetsPadding(safeTopInsets) })
+
+/**
+ * A font glyph centred on its ink, not its text box: icon fonts set glyphs off their
+ * advance and line box, so a Text in a circle lands visibly off-centre.
+ */
+@Composable
+fun InkGlyph(glyph: String, color: androidx.compose.ui.graphics.Color, size: Dp, modifier: Modifier = Modifier) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val face = remember { ctx.resources.getFont(dev.hex.strata.R.font.mono_regular) }
+    val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = face } }
+    val bounds = remember { android.graphics.Rect() }
+    androidx.compose.foundation.Canvas(modifier.size(size)) {
+        paint.textSize = this.size.height
+        paint.color = color.toArgb()
+        paint.getTextBounds(glyph, 0, glyph.length, bounds)
+        val x = this.size.width / 2 - bounds.exactCenterX()
+        val y = this.size.height / 2 - bounds.exactCenterY()
+        drawContext.canvas.nativeCanvas.drawText(glyph, x, y, paint)
+    }
+}
