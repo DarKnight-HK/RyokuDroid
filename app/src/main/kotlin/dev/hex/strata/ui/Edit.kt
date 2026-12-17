@@ -153,6 +153,8 @@ class EditCallbacks(
     val bottom: Float,
     val minScale: Float = 0.5f,
     val maxScale: Float = 2.5f,
+    /** An options sheet is up over the canvas: its controls own every touch, the widgets under it none. */
+    val blocked: () -> Boolean = { false },
 )
 
 /**
@@ -192,7 +194,7 @@ fun Modifier.editGestures(st: EditState, cb: EditCallbacks, haptic: HapticFeedba
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        if (!st.editing) return@awaitEachGesture
+        if (!st.editing || cb.blocked()) return@awaitEachGesture
         val (id, part) = hit(down.position) ?: return@awaitEachGesture
         down.consume()
         val r0 = st.rects[id] ?: return@awaitEachGesture

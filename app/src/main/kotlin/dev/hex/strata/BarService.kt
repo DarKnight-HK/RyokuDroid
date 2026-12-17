@@ -90,7 +90,30 @@ class BarService : AccessibilityService() {
         }
     }
 
-    private fun raiseLock() { if (Store.cfg.value.lock) LockOverlay.show(this) }
+    private fun raiseLock() { if (Store.cfg.value.lock && !callish()) LockOverlay.show(this) }
+
+    /**
+     * A call ringing or up, or audio routed to the earpiece (a WhatsApp voice note at the ear).
+     * This phone suspends on proximity, so the panel going dark there looks exactly like a
+     * screen off: the lock must not come up over the call screen (a swipe on it answered the
+     * call) or over the app playing (its touches and focus stopped the voice note).
+     */
+    private fun callish(): Boolean {
+        val am = getSystemService(android.media.AudioManager::class.java)
+        return when (am.mode) {
+            android.media.AudioManager.MODE_RINGTONE, android.media.AudioManager.MODE_IN_CALL,
+            android.media.AudioManager.MODE_IN_COMMUNICATION, android.media.AudioManager.MODE_CALL_SCREENING -> true
+            else -> false
+        }
+    }
+
+    /** A call starting takes the lock down so the stock call screen is what shows; one ending puts it back. */
+    private val modeWatch = android.media.AudioManager.OnModeChangedListener { _ ->
+        main.post {
+            if (callish()) { LockOverlay.hide(this); CcOverlay.hide(this) }
+            else if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) raiseLock()
+        }
+    }
 
     /**
      * Display off, straight from DisplayManager: a direct callback, never stuck
@@ -107,6 +130,7 @@ class BarService : AccessibilityService() {
             // the proximity sensor (a call, a voice note at the ear) blanks the
             // panel but leaves the phone awake: that is not a lock
             if (off && getSystemService(PowerManager::class.java).isInteractive) return
+            if (callish()) { if (LockOverlay.showing) LockOverlay.hide(this@BarService); return }
             if (off) {
                 if (LockOverlay.showing) LockOverlay.rest(reset = true) else raiseLock()
             } else if (st == Display.STATE_ON && LockOverlay.showing) {
@@ -173,7 +197,11 @@ class BarService : AccessibilityService() {
             "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
             "lock" -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
             "shade" -> { allowShadeUntil = System.currentTimeMillis() + 15_000; performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) }
-            else -> if (name.startsWith("tile:")) clickTile(name.removePrefix("tile:").split('|'), keep = name.contains("record"))
+            else -> if (name.startsWith("tile:")) {
+                // tile:labels[>id of the switch inside the tile's dialog]
+                val (labels, inner) = name.removePrefix("tile:").split('>').let { it[0] to it.getOrNull(1) }
+                clickTile(labels.split('|'), inner, keep = name.contains("record") || name.contains("cast"))
+            }
         }
     }
 
@@ -181,24 +209,75 @@ class BarService : AccessibilityService() {
      * Toggles with no public API (mobile data, airplane, screen record, dark…):
      * open the stock quick settings, press the matching tile, close it again.
      */
-    private fun clickTile(labels: List<String>, keep: Boolean) {
+    private fun clickTile(labels: List<String>, inner: String?, keep: Boolean) {
         allowShadeUntil = System.currentTimeMillis() + 6_000
+        // The panel stays up over the stock shade (an accessibility overlay draws above it) unless the
+        // tile asks something of the user (screen record, cast): the old shade is pressed unseen
         main.postDelayed({
             performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-            main.postDelayed({ tryTile(labels, keep, 0) }, 450)
-        }, 250) // let the control center close first
+            main.postDelayed({ tryTile(labels, inner, keep, 0) }, 450)
+        }, if (keep) 250 else 0)
     }
 
-    private fun tryTile(labels: List<String>, keep: Boolean, n: Int) {
+    /** Close what the tile pressing opened, and let the panel read the switches again. */
+    private fun tileDone() {
+        main.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            allowShadeUntil = 0
+            tileTick.value++
+        }, 300)
+    }
+
+    /** The switch [id] inside the dialog a tile opened (Internet: wifi_toggle, mobile_toggle), then Done. */
+    private fun tryInner(id: String, n: Int) {
+        var sw: AccessibilityNodeInfo? = null
+        var done: AccessibilityNodeInfo? = null
+        runCatching {
+            for (w in windows) {
+                val root = w.root ?: continue
+                if (root.packageName != "com.android.systemui") continue
+                sw = sw ?: root.findAccessibilityNodeInfosByViewId("com.android.systemui:id/$id").firstOrNull()
+                done = done ?: root.findAccessibilityNodeInfosByViewId("com.android.systemui:id/done_button").firstOrNull()
+            }
+        }
+        val s = sw
+        if (s == null) {
+            if (n < 8) main.postDelayed({ tryInner(id, n + 1) }, 150) else tileDone()
+            return
+        }
+        s.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        // turning mobile data off asks first ("Turn off mobile data?"): the user already said so
+        main.postDelayed({ confirm(0) { if (done?.performAction(AccessibilityNodeInfo.ACTION_CLICK) != true) performGlobalAction(GLOBAL_ACTION_BACK); tileDone() } }, 200)
+    }
+
+    /** Press a SystemUI confirmation's positive button if one comes up, then [then]. */
+    private fun confirm(n: Int, then: () -> Unit) {
+        val ok = runCatching {
+            windows.firstNotNullOfOrNull { w ->
+                val r = w.root?.takeIf { it.packageName == "com.android.systemui" } ?: return@firstNotNullOfOrNull null
+                listOf("android:id/button1", "com.android.systemui:id/button_ok").firstNotNullOfOrNull { r.findAccessibilityNodeInfosByViewId(it).firstOrNull() }
+                    ?: r.findAccessibilityNodeInfosByText("Turn off").firstOrNull { it.isClickable && it.className?.contains("Button") == true }
+            }
+        }.getOrNull()
+        when {
+            ok != null -> { ok.performAction(AccessibilityNodeInfo.ACTION_CLICK); main.postDelayed(then, 250) }
+            n < 6 -> main.postDelayed({ confirm(n + 1, then) }, 150)
+            else -> then()
+        }
+    }
+
+    private fun tryTile(labels: List<String>, inner: String?, keep: Boolean, n: Int) {
         var hit: AccessibilityNodeInfo? = null
         var pager: AccessibilityNodeInfo? = null
         runCatching {
             for (w in windows) {
                 if (w.type != AccessibilityWindowInfo.TYPE_SYSTEM) continue
                 val root = w.root ?: continue
+                // a tile's own label starts with the name; a notification ("No internet") only mentions it
                 hit = find(root) { node ->
-                    val d = ((node.contentDescription ?: "").toString() + " " + (node.text ?: "")).lowercase(Locale.US)
-                    labels.any { d.contains(it) }
+                    val cd = (node.contentDescription ?: "").toString().lowercase(Locale.US).trim()
+                    val tx = (node.text ?: "").toString().lowercase(Locale.US).trim()
+                    labels.any { cd.startsWith(it) || tx.startsWith(it) }
                 }
                 pager = pager ?: find(root) { it.isScrollable }
                 if (hit != null) break
@@ -208,11 +287,14 @@ class BarService : AccessibilityService() {
         while (h != null && !h.isClickable) h = h.parent
         if (h != null) {
             h.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            if (!keep) main.postDelayed({ performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }, 350)
+            when {
+                inner != null -> main.postDelayed({ tryInner(inner, 0) }, 300)
+                !keep -> main.postDelayed({ tileDone() }, 50)
+            }
         } else if (n < 4) {
             pager?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            main.postDelayed({ tryTile(labels, keep, n + 1) }, 300)
-        } else performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            main.postDelayed({ tryTile(labels, inner, keep, n + 1) }, 300)
+        } else tileDone()
     }
 
     private fun find(n: AccessibilityNodeInfo, ok: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
@@ -224,6 +306,7 @@ class BarService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         getSystemService(DisplayManager::class.java).registerDisplayListener(display, main)
+        getSystemService(android.media.AudioManager::class.java).addOnModeChangedListener(mainExecutor, modeWatch)
         val h = statusBarHeight()
         val v = Bar(this, h)
         bar = v
@@ -278,8 +361,11 @@ class BarService : AccessibilityService() {
         // Anything else that opens it (the keyguard fading out, a swipe in a fullscreen app, a
         // launcher gesture) is left to the system: no second panel racing the first.
         if (!justUnlocked && e.packageName == "com.android.systemui" && System.currentTimeMillis() > allowShadeUntil &&
-            CcOverlay.showing && System.currentTimeMillis() - topTouchAt < 1500 && shadeOpen()) {
+            !collapsing && shadeOpen()) {
+            val fresh = !CcOverlay.showing
+            if (fresh && !callish()) openCc() // a pull the strip never saw (fullscreen app, edge swipe): ours instead
             CcOverlay.focus(this, false) // hand focus to the shade so back can collapse it
+            collapsing = true
             collapseShade(0)
             takeFocus(0)
             return
@@ -395,8 +481,11 @@ class BarService : AccessibilityService() {
         // while it holds focus, and is only sent while it is really open
         if (n == 0 || !shadeFocused()) performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
         else performGlobalAction(GLOBAL_ACTION_BACK)
-        if (n < 20) main.postDelayed({ if (shadeOpen()) collapseShade(n + 1) }, 120L)
+        if (n < 20) main.postDelayed({ if (shadeOpen()) collapseShade(n + 1) else collapsing = false }, 120L)
+        else collapsing = false
     }
+
+    private var collapsing = false
 
     private fun shadeFocused(): Boolean = runCatching { windows.any { w -> w.isFocused && isShade(w) } }.getOrDefault(false)
 
@@ -433,6 +522,7 @@ class BarService : AccessibilityService() {
         instance = null
         scope.cancel()
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(display)
+        runCatching { getSystemService(android.media.AudioManager::class.java).removeOnModeChangedListener(modeWatch) }
         LockOverlay.hide(this)
         CcOverlay.hide(this)
         main.removeCallbacks(tick)
@@ -445,6 +535,8 @@ class BarService : AccessibilityService() {
     companion object {
         @Volatile var instance: BarService? = null
         @Volatile var allowShadeUntil = 0L
+        /** Bumped when a tile pressed in the stock shade has gone through: the panel reads the switches again. */
+        val tileTick = kotlinx.coroutines.flow.MutableStateFlow(0)
         /** Last time the keyguard was seen up (or the screen woke, or it was just dismissed). */
         @Volatile var lockedAt = 0L
         /** Last finger down on our bar: the only thing that may open the panel in an app. */

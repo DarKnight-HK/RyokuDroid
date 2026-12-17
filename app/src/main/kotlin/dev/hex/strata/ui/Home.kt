@@ -274,6 +274,7 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
     val p = cfg.pal
     val editCallbacks = remember(es) {
         EditCallbacks(
+            blocked = { sheets.content != null },
             ids = { if (pager.currentPage == 0) Store.cfg.value.homeWidgets else emptyList() },
             fixed = emptySet(),
             scaleOf = { Store.cfg.value.wScale(it, home = true).toFloat() },

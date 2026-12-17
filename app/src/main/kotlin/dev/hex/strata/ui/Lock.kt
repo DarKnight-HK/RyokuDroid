@@ -142,6 +142,7 @@ fun LockScreen(host: LockHost, editing: Boolean = false) {
 
     val editCallbacks = remember(es) {
         EditCallbacks(
+            blocked = { sheets.content != null },
             ids = { Store.cfg.value.lockWidgets.filter { it != "hint" } },
             fixed = emptySet(),
             scaleOf = { Store.cfg.value.wScale(it).toFloat() },

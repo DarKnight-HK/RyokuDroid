@@ -287,19 +287,28 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
     fun st(k: String) = states[k] ?: false
     fun flip(k: String) { states = states + (k to !st(k)) }
 
-    /** Accessibility actions: the panel gets out of the way first. */
+    /** Accessibility actions. A tile pressed in the stock shade happens under the panel, which stays
+     *  and shows the new state; only what needs the screen (record, cast, screenshot, the shade) closes it. */
     fun sys(a: String) {
         val bar = BarService.instance
-        onClose()
+        val quiet = a.startsWith("tile:") && "record" !in a && "cast" !in a
+        if (!quiet || bar == null) onClose()
         if (bar == null) Sw.panel(ctx, "access") else bar.action(a)
+    }
+    val tick by BarService.tileTick.collectAsState()
+    LaunchedEffect(tick) {
+        if (tick > 0) repeat(3) { // the switch settles over a moment (radio up, airplane ripple)
+            states = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Sw.states(ctx) }
+            kotlinx.coroutines.delay(700)
+        }
     }
     fun open(name: String) { onClose(); Sw.panel(ctx, name) }
 
     val on = mapOf("wifi" to (st("wifi") || net.kind == "wifi"), "bt" to st("bt"), "location" to st("location"), "data" to st("data"), "airplane" to st("airplane"), "torch" to Torch.lit, "dnd" to dnd, "rotate" to st("rotate"),
         "night" to st("night"), "hotspot" to st("hotspot"), "saver" to st("saver"), "dark" to st("dark"))
     val tap: Map<String, () -> Unit> = mapOf(
-        "wifi" to { open("internet") },
-        "data" to { sys("tile:mobile data|data") },
+        "wifi" to { flip("wifi"); sys("tile:internet|wi-fi|wifi>wifi_toggle") },
+        "data" to { flip("data"); sys("tile:internet|mobile data>mobile_toggle") },
         "bt" to { open("bluetooth") },
         "airplane" to { sys("tile:airplane|flight") },
         "torch" to { Torch.set(ctx, !Torch.lit); Unit },
