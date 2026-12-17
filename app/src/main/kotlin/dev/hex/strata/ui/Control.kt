@@ -5,6 +5,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.role
 import android.content.Context
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
+import kotlin.math.roundToInt
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -368,7 +372,8 @@ private fun Tiles(p: Pal, onClose: () -> Unit, open: Boolean = true) {
     val on = mapOf("wifi" to (st("wifi") || net.kind == "wifi"), "bt" to st("bt"), "location" to st("location"), "data" to st("data"), "airplane" to st("airplane"), "torch" to Torch.lit, "dnd" to dnd, "rotate" to st("rotate"),
         "night" to st("night"), "hotspot" to st("hotspot"), "saver" to st("saver"), "dark" to st("dark"))
     val tap: Map<String, () -> Unit> = mapOf(
-        "wifi" to { flip("wifi"); sys("tile:internet|wi-fi|wifi>wifi_toggle") },
+        // a tap opens the Wi-Fi menu (networks and its own switch), as a hold does
+        "wifi" to { open("wifi") },
         "data" to { flip("data"); sys("tile:internet|mobile data>mobile_toggle") },
         "bt" to { open("bluetooth") },
         "airplane" to { sys("tile:airplane|flight") },
@@ -596,24 +601,53 @@ private fun Brightness(p: Pal, open: Boolean = true) {
     // the panel is kept built between pulls: each opening reads both again
     LaunchedEffect(open) { if (open) { v = read(); auto = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) == 1 } }
     Row(
-        Modifier.fillMaxWidth().background(p.bg.c().copy(alpha = 0.55f), RoundedCornerShape(T.radius(look))).padding(horizontal = 14.dp, vertical = 2.dp),
+        // its own layer: a moving thumb redraws this strip, not the whole panel under it
+        Modifier.fillMaxWidth().graphicsLayer().background(p.bg.c().copy(alpha = 0.55f), RoundedCornerShape(T.radius(look))).padding(horizontal = 14.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("󰃟", style = T.mono(look, 16f, p.primary.c()).copy(fontFamily = Fonts.mono))
-        Slider(
-            v, {
-                v = it
-                if (Settings.System.canWrite(ctx)) Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, (Bright.toLevel(it) * 255).toInt().coerceIn(1, 255))
-            },
-            Modifier.weight(1f).padding(horizontal = 6.dp),
-            onValueChangeFinished = { if (!Settings.System.canWrite(ctx)) Sw.panel(ctx, "write") },
-            colors = SliderDefaults.colors(thumbColor = p.primary.c(), activeTrackColor = p.primary.c(), inactiveTrackColor = p.muted.c().copy(alpha = 0.3f)),
-        )
+        val set = { x: Float ->
+            v = x
+            if (Settings.System.canWrite(ctx)) {
+                // a hand on the slider means a level of your own: auto would ignore it
+                if (auto) { auto = false; Bright.write(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) }
+                Bright.write(cr, Settings.System.SCREEN_BRIGHTNESS, (Bright.toLevel(x) * 255).roundToInt().coerceIn(1, 255))
+            }
+        }
+        val done = { if (!Settings.System.canWrite(ctx)) Sw.panel(ctx, "write") }
+        val fill = p.primary.c(); val track = p.muted.c().copy(alpha = 0.3f)
+        // drawn, not composed: a move only redraws this strip (the Material slider recomposed on every move)
+        androidx.compose.foundation.Canvas(
+            Modifier.weight(1f).height(44.dp).padding(horizontal = 10.dp)
+                .pointerInput(Unit) {
+                    fun at(x: Float) = (x / size.width).coerceIn(0f, 1f)
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        down.consume()
+                        // the finger lands where it is: a tap sets the level there, a drag carries on from it
+                        set(at(down.position.x))
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            if (ch.positionChanged()) { ch.consume(); set(at(ch.position.x)) }
+                        }
+                        done()
+                    }
+                },
+        ) {
+            val cy = size.height / 2
+            val h = 6.dp.toPx(); val r = 11.dp.toPx()
+            val x = size.width * v
+            drawRoundRect(track, androidx.compose.ui.geometry.Offset(0f, cy - h / 2), androidx.compose.ui.geometry.Size(size.width, h), androidx.compose.ui.geometry.CornerRadius(h / 2))
+            drawRoundRect(fill, androidx.compose.ui.geometry.Offset(0f, cy - h / 2), androidx.compose.ui.geometry.Size(x, h), androidx.compose.ui.geometry.CornerRadius(h / 2))
+            drawCircle(fill, r, androidx.compose.ui.geometry.Offset(x.coerceIn(r * 0.5f, size.width - r * 0.5f), cy))
+        }
         Box(
             Modifier.size(30.dp).background(if (auto) p.primary.c() else p.muted.c().copy(alpha = 0.18f), CircleShape).noRippleClick {
                 if (!Settings.System.canWrite(ctx)) return@noRippleClick Sw.panel(ctx, "write")
                 auto = !auto
-                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, if (auto) 1 else 0)
+                Bright.write(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, if (auto) 1 else 0)
             },
             contentAlignment = Alignment.Center,
         ) { Text("A", style = T.mono(look, 12f, if (auto) p.bg.c() else p.fg.c(), FontWeight.Bold)) }
@@ -622,6 +656,20 @@ private fun Brightness(p: Pal, open: Boolean = true) {
 
 /** The stock slider's curve (HLG): slider position to the linear level and back, both 0..1. */
 internal object Bright {
+    /**
+     * Settings writes are binder calls (and a disk write in the settings provider): made on the
+     * main thread for every move of the slider they stuttered the drag. One thread writes them,
+     * and only the newest value of each key, so a fast drag never queues up stale levels.
+     */
+    private val io by lazy { android.os.Handler(android.os.HandlerThread("bright").apply { start() }.looper) }
+    private val latest = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    fun write(cr: android.content.ContentResolver, key: String, value: Int) {
+        if (latest.put(key, value) != null) return // a write for this key is already queued: it takes the new value
+        io.post {
+            val v = latest.remove(key) ?: return@post
+            runCatching { Settings.System.putInt(cr, key, v) }
+        }
+    }
     private const val R = 0.5f; private const val A = 0.17883277f; private const val B = 0.28466892f; private const val C = 0.5599107f
     fun toSlider(level: Float): Float {
         val n = level.coerceIn(0f, 1f) * 12

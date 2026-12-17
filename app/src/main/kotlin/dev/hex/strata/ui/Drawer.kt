@@ -216,7 +216,7 @@ fun Drawer(
 
         Box(Modifier.weight(1f)) {
             if (searching) Results(apps, needle, p, launch, menu) { a -> openPanel(ctx, a); q = ""; focus.clearFocus() }
-            else HorizontalPager(pager, Modifier.fillMaxSize(), key = { vis[it] }, flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(pager, snapPositionalThreshold = 0.2f)) { k ->
+            else HorizontalPager(pager, Modifier.fillMaxSize(), key = { vis[it] }) { k ->
                 val i = vis[k]
                 val list = inCat(i)
                 val state = lists[i]

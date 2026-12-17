@@ -113,8 +113,8 @@ object CcOverlay {
             LaunchedEffect(Unit) {
                 for (e in events) when (e) {
                     is Open -> { a.snapTo(0f); if (!e.follow) to(1f) }
-                    is Drag -> a.snapTo((a.value + e.dy / h).coerceIn(0f, 1f))
-                    is End -> if (e.v > 300 || (e.v >= -300 && a.value > 0.2f)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); to(1f, e.v) } else close()
+                    is Drag -> a.snapTo((a.value + e.dy * 1.4f / h).coerceIn(0f, 1f))
+                    is End -> if (e.v > 300 || (e.v >= -300 && a.value > 0.3f)) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); to(1f, e.v) } else close()
                     Close -> close()
                 }
             }

@@ -353,8 +353,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                         if (dragDir == 0 && dy != 0f) dragDir = if (dy < 0) -1 else 1
                         if (abs(dy) > 0.5f) lastDy = dy
                         scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-                            if (dragDir > 0) cc.snapTo((cc.value + dy / (hPx)).coerceIn(0f, 1f))
-                            else sheet.snapTo((sheet.value - dy / (hPx)).coerceIn(0f, 1f))
+                            if (dragDir > 0) cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f))
+                            else sheet.snapTo((sheet.value - dy / (hPx * 0.6f)).coerceIn(0f, 1f))
                         }
                     },
                     onDragEnd = {
@@ -364,13 +364,13 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                             // no fling (finger paused before lifting): past 15%, go the way it was last moving
                             val open = v > 300 || (abs(v) <= 300 && (cc.value > 0.5f || cc.value > 0.15f && lastDy > 0))
                             if (open && cc.value < 1) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            ccTo(if (open) 1f else 0f, v / (hPx))
+                            ccTo(if (open) 1f else 0f, v / (hPx * 0.6f))
                             return@detectVerticalDragGestures
                         }
                         dragDir = 0
                         val open = v < -300 || (abs(v) <= 300 && (sheet.value > 0.5f || sheet.value > 0.15f && lastDy < 0))
                         if (open && sheet.value < 1) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        settle(if (open) 1f else 0f, -v / (hPx))
+                        settle(if (open) 1f else 0f, -v / (hPx * 0.6f))
                     },
                     // the system took the touch mid-drag (a gesture, a dialog): never leave a sheet half-way
                     onDragCancel = {
@@ -409,8 +409,6 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
             state = pager,
             // neighbours stay composed: a swipe slides a built page in instead of building it mid-gesture
             beyondViewportPageCount = 1,
-            // a short, slow swipe still turns the page: a fifth of the way is enough, not half
-            flingBehavior = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(pager, snapPositionalThreshold = 0.2f),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 48.dp, bottom = 200.dp)
@@ -418,9 +416,11 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                 // half-faded drawn under a sheet, and nothing at all once it's past a third
                 .graphicsLayer { alpha = (1 - 3 * maxOf(sheet.value, cc.value)).coerceAtLeast(0f); compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha },
         ) { i ->
-            if (i == 0) Spacer(Modifier.fillMaxSize())
+            // a workspace just deleted is still laid out once with the old page count: draw nothing for it
+            val ws = if (i == 0) null else lists.ws.getOrNull(i - 1)
+            if (ws == null) Spacer(Modifier.fillMaxSize())
             else Workspace(
-                i, lists.ws[i - 1].mapNotNull { byPkg[it] }, p, ::launch, { menu(it, i) },
+                i, ws.mapNotNull { byPkg[it] }, p, ::launch, { menu(it, i) },
                 // any workspace can go, full or not: its apps stay in the drawer
                 { lists.removeWorkspace(i); scope.launch { pager.scrollToPage((i - 1).coerceAtLeast(0)) } },
                 es, { pkg -> lists.removeFromWorkspace(pkg) }, { addTo(sheets, apps, lists, i, p) },
@@ -480,20 +480,20 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                         // list at its top and still pulled down: the sheet follows the finger
                         override fun onPostScroll(consumed: androidx.compose.ui.geometry.Offset, available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
                             if (available.y <= 0f || source != androidx.compose.ui.input.nestedscroll.NestedScrollSource.UserInput) return androidx.compose.ui.geometry.Offset.Zero
-                            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - available.y / (hPx)).coerceIn(0f, 1f)) }
+                            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - available.y / (hPx * 0.6f)).coerceIn(0f, 1f)) }
                             return available
                         }
                         override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
                             // partly pulled down and the finger goes back up: the sheet takes it first
                             if (sheet.value >= 1f || available.y >= 0f) return androidx.compose.ui.geometry.Offset.Zero
-                            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - available.y / (hPx)).coerceIn(0f, 1f)) }
+                            scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - available.y / (hPx * 0.6f)).coerceIn(0f, 1f)) }
                             return available
                         }
                         override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
                             if (sheet.value >= 1f) return androidx.compose.ui.unit.Velocity.Zero
                             val v = available.y
                             val open = v < -300 || (abs(v) <= 300 && sheet.value > 0.5f)
-                            settle(if (open) 1f else 0f, -v / (hPx))
+                            settle(if (open) 1f else 0f, -v / (hPx * 0.6f))
                             return available
                         }
                     }
@@ -505,8 +505,8 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
                     Modifier.nestedScroll(pull),
                     launch = { a, r -> launch(a, r); scope.launch { sheet.snapTo(0f) } },
                     menu = { menu(it) },
-                    onHeaderDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - dy / (hPx)).coerceIn(0f, 1f)) } },
-                    onHeaderDragEnd = { v -> settle(if (v > 300 || (v >= -300 && sheet.value < 0.5f)) 0f else 1f, -v / (hPx)) },
+                    onHeaderDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { sheet.snapTo((sheet.value - dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
+                    onHeaderDragEnd = { v -> settle(if (v > 300 || (v >= -300 && sheet.value < 0.5f)) 0f else 1f, -v / (hPx * 0.6f)) },
                     open = { drawerOpen },
                 )
 
@@ -529,9 +529,9 @@ private fun HomeBody(host: HomeHost, cfg: Cfg, apps: List<App>, byPkg: Map<Strin
         HomeKey.cc = { if (cc.value == 0f && !es.editing) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); ccTo(1f) } }
         if (ccWarm || ccOpen) Box(Modifier.fillMaxSize().graphicsLayer { translationY = -(1 - cc.value) * size.height; alpha = if (cc.value > 0f) 1f else 0f }) {
             ControlCenter(
-                onDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cc.snapTo((cc.value + dy / (hPx)).coerceIn(0f, 1f)) } },
+                onDrag = { dy -> scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { cc.snapTo((cc.value + dy / (hPx * 0.6f)).coerceIn(0f, 1f)) } },
                 // let go after pushing it up: a fifth of the way, or any upward flick, puts it away
-                onDragEnd = { v -> ccTo(if (v < -250 || (v <= 300 && cc.value < 0.8f)) 0f else 1f, v / (hPx)) },
+                onDragEnd = { v -> ccTo(if (v < -250 || (v <= 300 && cc.value < 0.8f)) 0f else 1f, v / (hPx * 0.6f)) },
                 onClose = { ccTo(0f) },
                 open = ccOpen,
             )
